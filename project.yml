@@ -90,7 +90,7 @@ targets:
       - path: JiheDrive/Core/BatteryInfo.swift
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.liruixin.jihedrive.along.widget
+        PRODUCT_BUNDLE_IDENTIFIER: local.zynpj.jihe.widget
         PRODUCT_NAME: JiheDriveWidget
         INFOPLIST_FILE: JiheDriveWidget/Info.plist
         IPHONEOS_DEPLOYMENT_TARGET: "16.2"

@@ -21,12 +21,18 @@ public enum AccessoryMessages {
     private static func group(_ id: UInt16, _ values: [IAP2Parameter]) throws -> IAP2Parameter {
         IAP2Parameter(id: id, value: try values.reduce(into: Data()) { $0.append(try $1.encoded()) })
     }
+    private static func u16Array(_ id: UInt16, _ ids: [UInt16]) -> IAP2Parameter {
+        var data = Data()
+        for value in ids { data.putBE16(value) }
+        return IAP2Parameter(id: id, value: data)
+    }
     public static func identification(name: String, deviceID: String) throws -> IAP2Message {
         let mac = deviceID.split(separator: ":").compactMap { UInt8($0, radix: 16) }
         guard mac.count == 6 else { throw ProtocolError.malformed("accessory device ID") }
         var fields = [string(0, name), string(1, "CP-Receiver-1"), string(2, "OEM"), string(3, "SN000001"),
             string(4, "1.0.0"), string(5, "1.0.0"),
-            IAP2Parameter(id: 6, value: Data([0x43, 1])), IAP2Parameter(id: 7, value: Data([0x43, 0])),
+            u16Array(6, [0xAA01, 0xAA03, 0x4E01, 0x5703, 0xEA03, 0x4301]),
+            u16Array(7, [0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4E0B, 0x4E0D, 0x4E0E, 0xEA00, 0xEA01, 0x4300, 0x4302]),
             IAP2Parameter(id: 8, value: Data([0])), IAP2Parameter(id: 9, value: Data([0, 0])),
             string(12, "en"), string(13, "en")]
         fields.append(try group(16, [IAP2Parameter(id: 0, value: Data([0, 1])), string(1, "USBHost"),
@@ -36,6 +42,13 @@ public enum AccessoryMessages {
         fields.append(try group(24, [IAP2Parameter(id: 0, value: Data([0, 3])), string(1, "WiFiCarPlay"),
             IAP2Parameter(id: 2, value: Data()), IAP2Parameter(id: 4, value: Data())]))
         return IAP2Message(id: 0x1d01, parameters: fields)
+    }
+    public static func wifiConfiguration(ssid: String, password: String, channel: UInt8) -> IAP2Message {
+        IAP2Message(id: 0x5703, parameters: [
+            string(1, ssid), string(2, password),
+            IAP2Parameter(id: 3, value: Data([password.isEmpty ? 0 : 2])),
+            IAP2Parameter(id: 4, value: Data([channel]))
+        ])
     }
     public static func startSession(address: String, port: UInt16, deviceID: String, wifi: WiFi? = nil) throws -> IAP2Message {
         // sendCarPlayStartSessionManual calls appendU32TLV for parameter 2.

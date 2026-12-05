@@ -27,6 +27,7 @@ final class SameDeviceProbe: @unchecked Sendable {
     private var configuration: ReceiverConfiguration?
     private var messageBytes = Data()
     private var requested = false
+    private var carPlayAvailable = false
     private var controlConnected = false
     private var expectsLocalControl = true
     var onLog: ((String) -> Void)?
@@ -96,6 +97,7 @@ final class SameDeviceProbe: @unchecked Sendable {
         active = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0
         session = 1; lastPayloadSequence = nil; linked = false; authenticated = false; identified = false; requested = false; controlConnected = false
+        carPlayAvailable = false
     }
 
     private func requestSession(_ configuration: ReceiverConfiguration) throws {
@@ -190,11 +192,34 @@ final class SameDeviceProbe: @unchecked Sendable {
         case 0x1d03:
             let rejected = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(32).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")
             finish("iOS 拒绝了配件识别（0x1D03）：\(rejected)")
+        case 0x5702:
+            guard !configuration.skipsWiFiJoin else {
+                log("收到 Wi-Fi 配置请求，但当前为局域网模拟器模式，跳过 0x5703")
+                return
+            }
+            let wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password,
+                                                   channel: configuration.wifiChannel)
+            try send(AccessoryMessages.wifiConfiguration(ssid: wifi.ssid, password: wifi.password, channel: wifi.channel))
+            stage("已回复 Wi-Fi 配置（0x5703），等待 iPhone 传输标识")
+            let run = generation
+            queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, self.active, self.generation == run, !self.controlConnected,
+                      self.carPlayAvailable, !self.requested else { return }
+                do { try self.requestSession(configuration) }
+                catch { self.finish("会话请求失败：\(error)") }
+            }
+        case 0x4e0d:
+            log("iPhone 无线 CarPlay 状态已更新（0x4E0D）")
+        case 0x4e0e:
+            stage("收到 iPhone 传输标识（0x4E0E），正在启动 CarPlay")
+            guard carPlayAvailable, !controlConnected else { return }
+            try requestSession(configuration)
         case 0x4302:
             let detail = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(32).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")
             finish("iOS 拒绝了 CarPlay 会话请求（0x4302）：\(detail)")
         case 0x4300:
             guard authenticated, identified else { throw ProtocolError.malformed("认证或识别完成前收到 CarPlay 可用通知") }
+            carPlayAvailable = true
             for group in message.parameters {
                 let nested = try IAP2Parameter.parse(group.value)
                 if let value = nested.first(where: { $0.id == 0 })?.value.first {

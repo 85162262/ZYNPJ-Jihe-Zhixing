@@ -578,7 +578,15 @@ final class ZeehoOutput {
                             // 模拟器模式没有 CarPlay 画面源，未进应用市场时用占位帧顶着，
                             // 否则一直不发帧，PC 侧 6 秒拉不到帧就会把会话关掉。
                             let idleFallback = LANSimulator.isActive
-                            if appFrame == nil && requiresMainFrame && !idleFallback && mainSlot.currentLatest() == nil {
+                            // 真机同样需要首帧：CarPlay 还没出画、应用市场也没打开时，
+                            // 仪表一直收不到帧就不会继续请求媒体，iOS 侧表现为 7000
+                            // 控制连接始终不来。这里先推一张「正在连接 CarPlay」占位帧。
+                            let waitingFallback: CVPixelBuffer? = {
+                                guard appFrame == nil, requiresMainFrame,
+                                      mainSlot.currentLatest() == nil else { return nil }
+                                return idleFallback ? self.simulatorIdleFrameImage() : self.carPlayWaitingFrameImage()
+                            }()
+                            if appFrame == nil && requiresMainFrame && waitingFallback == nil && mainSlot.currentLatest() == nil {
                                 Thread.sleep(forTimeInterval: 0.01)
                                 continue
                             }
@@ -594,7 +602,7 @@ final class ZeehoOutput {
                                 // 否则 .overlayBar / .off 会因为 mainSlot 为空而编码不出首帧，
                                 // 3 秒恢复超时后 close() 发「停止投屏」→ PC early eof → 重新探针，
                                 // 表现就是握手成功后每 3~4 秒断一次。占位帧只生成一次并缓存。
-                                let fallback = LANSimulator.isActive ? self.simulatorIdleFrameImage() : nil
+                                let fallback = waitingFallback ?? (LANSimulator.isActive ? self.simulatorIdleFrameImage() : nil)
                                 let nowWall = Date().timeIntervalSince1970
                                 let nowUptime = ProcessInfo.processInfo.systemUptime
                                 switch mode {
@@ -815,6 +823,48 @@ final class ZeehoOutput {
                 withAttributes: [.font: UIFont.systemFont(ofSize: 20, weight: .regular),
                                  .foregroundColor: UIColor(white: 1, alpha: 0.62)])
             simulatorIdleFrame = buffer
+            return buffer
+        }
+
+        /// 真机等待 CarPlay 首帧时的占位画面：没有它，仪表会认为没有媒体可拉，
+        /// iOS 侧的 7000 控制连接就一直不来。只画一次并缓存。
+        private var carPlayWaitingFrame: CVPixelBuffer?
+
+        private func carPlayWaitingFrameImage() -> CVPixelBuffer? {
+            if let cached = carPlayWaitingFrame { return cached }
+            let width = ZeehoOutput.width, height = ZeehoOutput.height
+            let size = CGSize(width: width, height: height)
+            var buffer: CVPixelBuffer?
+            let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
+            guard CVPixelBufferCreate(kCFAllocatorDefault, width, height,
+                                      kCVPixelFormatType_32BGRA, attrs, &buffer) == kCVReturnSuccess,
+                  let buffer else { return nil }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+            guard let base = CVPixelBufferGetBaseAddress(buffer),
+                  let ctx = CGContext(data: base, width: width, height: height,
+                                      bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                          | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+            ctx.translateBy(x: 0, y: CGFloat(height))
+            ctx.scaleBy(x: 1, y: -1)
+            UIGraphicsPushContext(ctx)
+            defer { UIGraphicsPopContext() }
+            UIColor(white: 0.05, alpha: 1).setFill()
+            UIBezierPath(rect: CGRect(origin: .zero, size: size)).fill()
+            let box = CGRect(x: size.width / 2 - 380, y: size.height / 2 - 96, width: 760, height: 192)
+            UIColor(white: 1, alpha: 0.05).setFill()
+            UIBezierPath(roundedRect: box, cornerRadius: 20).fill()
+            let title = "正在连接 CarPlay…"
+            (title as NSString).draw(at: CGPoint(x: box.minX + 40, y: box.minY + 46),
+                withAttributes: [.font: UIFont.systemFont(ofSize: 30, weight: .semibold),
+                                 .foregroundColor: UIColor.white])
+            let hint = "iPhone 正在建立 CarPlay 会话，仪表画面稍候"
+            (hint as NSString).draw(at: CGPoint(x: box.minX + 40, y: box.minY + 104),
+                withAttributes: [.font: UIFont.systemFont(ofSize: 20, weight: .regular),
+                                 .foregroundColor: UIColor(white: 1, alpha: 0.62)])
+            carPlayWaitingFrame = buffer
             return buffer
         }
 

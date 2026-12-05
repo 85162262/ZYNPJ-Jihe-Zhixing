@@ -28,6 +28,9 @@ final class AppScreenHost {
 
     var onLog: ((String) -> Void)?
     var onActiveChange: ((Bool) -> Void)?
+    /// 市场即将接管仪表前调用：CarPlay 还在等 7000 时先暂停配件探针，
+    /// 保留极核媒体通道给市场，避免市场帧和 CarPlay 握手互相抢。
+    var onWillActivate: (() -> Void)?
     /// 在市场里选中 CarPlay：退出市场后由上层把 CarPlay 会话拉起来。
     var onRequestCarPlay: (() -> Void)?
 
@@ -155,6 +158,9 @@ final class AppScreenHost {
     func activate() {
         guard !isActive else { return }
         isActive = true
+        // 市场接管前先让上层暂停还在等待 7000 的 CarPlay 探针，
+        // 否则两边同时占用极核输出，iOS 会一直等不到控制连接。
+        onWillActivate?()
         state = AppScreenState()
         state.page = .market
         state.coreReady = bridge.state.isRunning

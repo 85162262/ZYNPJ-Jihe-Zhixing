@@ -130,6 +130,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var autoStartBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     private var probeStep: SameDeviceProbe.Step = .idle
+    /// 应用市场打开时暂停了还在等 7000 的配件探针；回 CarPlay 时需要整体重启会话。
+    private var carPlayPausedForMarket = false
     private var zeehoPhase: ZeehoStreamPhase = .idle
     private var failedAtStepIndex: Int?
     private var failureBadgeText: String?
@@ -657,6 +659,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         AppScreenHost.shared.onActiveChange = { [weak self] active in
             self?.log(active ? "应用市场：已接管仪表画面" : "应用市场：已退出，回到仪表")
         }
+        // 市场要占仪表时，如果 CarPlay 还在等 7000 控制连接，先暂停配件探针；
+        // 极核媒体通道继续跑，市场能出画，也不会让 iOS 卡在“CarPlay 不可用”。
+        AppScreenHost.shared.onWillActivate = { [weak self] in
+            guard let self, !LANSimulator.isActive, self.running, !self.receivedVideo,
+                  self.probeStep != .controlConnected else { return }
+            self.carPlayPausedForMarket = true
+            self.sameDevice.stop()
+            self.probeStep = .idle
+            self.applyUIState(animated: false)
+            self.log("应用市场：已暂停 CarPlay 连接尝试，保留极核媒体通道给市场")
+        }
         // 仪表市场里选中 CarPlay：退出市场后确保 CarPlay 会话在跑。
         AppScreenHost.shared.onRequestCarPlay = { [weak self] in
             self?.resumeCarPlayFromMarket()
@@ -727,6 +740,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 AppScreenHost.shared.deactivate()
                 self.log("CarPlay 控制连接已建立：应用市场已退出，画面交还 CarPlay")
             }
+            self.carPlayPausedForMarket = false
             self.sameDevice.didConnectControl()
         }
         receiver.onVideoStarted = { [weak self] in
@@ -2016,6 +2030,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         failedAtStepIndex = nil
         failureBadgeText = nil
         autoStopBadgeText = nil
+        carPlayPausedForMarket = false
         probeStep = .idle
         zeehoPhase = .idle
         if !autoTriggered {
@@ -2290,6 +2305,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         waitingForNetwork = false
         running = false
         receivedVideo = false
+        carPlayPausedForMarket = false
         probeStep = .idle
         zeehoPhase = .idle
         if !preserveFailure {

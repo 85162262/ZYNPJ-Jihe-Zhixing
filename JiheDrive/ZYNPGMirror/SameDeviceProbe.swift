@@ -16,6 +16,7 @@ final class SameDeviceProbe: @unchecked Sendable {
     private var parser = IAP2Parser()
     private var generation = UUID()
     private var active = false
+    private var finishing = false
     private var linked = false
     private var authenticated = false
     private var identified = false
@@ -59,6 +60,7 @@ final class SameDeviceProbe: @unchecked Sendable {
     private func startOnQueue(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool) {
         stopOnQueue()
         active = true
+        finishing = false
         self.identity = identity
         self.configuration = configuration
         self.expectsLocalControl = expectsLocalControl
@@ -68,32 +70,41 @@ final class SameDeviceProbe: @unchecked Sendable {
                 self?.receive(data)
             }
         }
-        do {
-            // Use transport type 2 for a Wi-Fi accessory connection.
-            try transport.start(withIdentifier: configuration.deviceID, transportType: 2)
-            stage("已创建本机配件端点（传输类型 2），正在建立 iAP2", step: .linking)
-            try transport.send(IAP2Packet.presence)
-            queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                guard let self, self.active, self.generation == run else { return }
-                do {
-                    let syn = IAP2Packet(control: 0x80, sequence: self.sequence, acknowledgement: 0, session: 0,
-                        payload: Data([1, 5, 8, 0, 7, 0xd0, 0, 0xfa, 3, 3, 1, 0, 1]))
-                    try self.transport.send(syn.encoded())
-                } catch { self.finish("本机传输写入失败：\(error.localizedDescription)") }
-            }
-            queue.asyncAfter(deadline: .now() + 20) { [weak self] in
-                guard let self, self.active, self.generation == run, !self.requested else { return }
-                self.finish("会话启动超时（链路=\(self.linked)，认证=\(self.authenticated)，识别=\(self.identified)）")
-            }
-            queue.asyncAfter(deadline: .now() + 30) { [weak self] in
-                guard let self, self.active, self.generation == run, self.expectsLocalControl, !self.controlConnected else { return }
-                self.finish("未收到 CarPlay 控制连接，请确认已连入极核热点且 Wi-Fi 名称与密码正确。")
-            }
-        } catch { finish("本机传输失败：\(error.localizedDescription)") }
+        // 上一次 CarPlay 会话在 iOS 侧释放需要一点时间。立刻用同一个配件 ID
+        // 重建端点时，CoreAccessories 有时会把旧连接原样还回来，表现为
+        // iAP2 认证/识别都过、0x4300 也收到，但 7000 永远等不到控制连接，
+        // 只能重启手机。这里先让旧端点彻底消失，再创建新的。
+        queue.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, self.active, self.generation == run else { return }
+            do {
+                // Use transport type 2 for a Wi-Fi accessory connection.
+                try self.transport.start(withIdentifier: configuration.deviceID, transportType: 2)
+                self.stage("已创建本机配件端点（传输类型 2），正在建立 iAP2", step: .linking)
+                try self.transport.send(IAP2Packet.presence)
+                self.queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                    guard let self, self.active, self.generation == run else { return }
+                    do {
+                        let syn = IAP2Packet(control: 0x80, sequence: self.sequence, acknowledgement: 0, session: 0,
+                            payload: Data([1, 5, 8, 0, 7, 0xd0, 0, 0xfa, 3, 3, 1, 0, 1]))
+                        try self.transport.send(syn.encoded())
+                    } catch { self.finish("本机传输写入失败：\(error.localizedDescription)") }
+                }
+                self.queue.asyncAfter(deadline: .now() + 20) { [weak self] in
+                    guard let self, self.active, self.generation == run, !self.requested else { return }
+                    self.finish("会话启动超时（链路=\(self.linked)，认证=\(self.authenticated)，识别=\(self.identified)）")
+                }
+                // 正常 0x4301 后 1 秒内就会收到 7000 控制连接；超过 15 秒
+                // 基本可以判定 iOS 侧还挂着上一次会话，交给上层重建。
+                self.queue.asyncAfter(deadline: .now() + 15) { [weak self] in
+                    guard let self, self.active, self.generation == run, self.expectsLocalControl, !self.controlConnected else { return }
+                    self.finish("未收到 CarPlay 控制连接，请确认已连入极核热点且 Wi-Fi 名称与密码正确。")
+                }
+            } catch { self.finish("本机传输失败：\(error.localizedDescription)") }
+        }
     }
 
     private func stopOnQueue() {
-        active = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
+        active = false; finishing = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0
         session = 1; lastPayloadSequence = nil; linked = false; authenticated = false; identified = false; requested = false; controlConnected = false
     }
@@ -121,7 +132,14 @@ final class SameDeviceProbe: @unchecked Sendable {
     }
 
     private func finish(_ message: String) {
-        stopOnQueue()
+        guard !finishing else { return }
+        finishing = true
+        active = false
+        generation = UUID()
+        // 不要立刻 transport.stop()：先让上层关闭 7000 的 RTSP 会话，
+        // 等 iOS 把 CarPlay 标记为结束，再由 ReceiverViewController 延迟
+        // 销毁配件端点。反过来的顺序（先拆 iAP2、后断 RTSP）最容易留下
+        // “认证全过但 7000 不连接”的僵尸会话。
         DispatchQueue.main.async { [weak self] in
             self?.onLog?(message)
             self?.onFinished?(message)

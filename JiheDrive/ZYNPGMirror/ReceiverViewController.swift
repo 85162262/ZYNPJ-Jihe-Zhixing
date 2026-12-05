@@ -2267,12 +2267,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             log("第二次重建：已轮换本机配件 ID，绕过 iOS 旧的 CarPlay 会话缓存")
         }
         log("未收到 CarPlay 控制连接，正在重建配件会话（第 \(attempt)/2 次，免重启）")
-        startButton.isEnabled = false
         setStatus("正在重建会话", badge: "第 \(attempt)/2 次", tint: .systemOrange,
                   symbol: "arrow.triangle.2.circlepath", pulsing: true)
         stopDisconnectWatchdog()
         // 顺序很关键：先断 7000 的 RTSP 会话，让 iPhone 认为 CarPlay 已结束；
         // 0.9 秒后再拆 iAP2 配件端点；再等 1 秒才重新认证。
+        receiver.onListening = nil
         receiver.stop()
         scheduleAccessoryTeardown(after: 0.9)
         let work = DispatchWorkItem { [weak self] in

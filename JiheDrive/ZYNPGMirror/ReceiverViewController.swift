@@ -88,6 +88,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let keyConfigButton = UIButton(type: .system)
     private let marketButton = UIButton(type: .system)
     private let quickActions = UIStackView()
+    private let heroVersionLabel = UILabel()
     private let versionFooterLabel = UILabel()
     private var statusTileCards: [UIView] = []
 
@@ -168,6 +169,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return "v\(shortVersion) (\(buildVersion))"
         }
         return "v\(shortVersion) (\(buildVersion)) · 构建于 \(buildTime)"
+    }
+
+    /// 顶部常驻版本号：只显示 v2.1.4 (10)，一眼能看出当前装的是哪版。
+    private static func shortVersionText() -> String {
+        let info = Bundle.main.infoDictionary
+        let shortVersion = (info?["CFBundleShortVersionString"] as? String)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "1.0.0"
+        let buildVersion = (info?["CFBundleVersion"] as? String)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "1"
+        return "v\(shortVersion) (\(buildVersion))"
     }
 
     private var hasAppeared = false
@@ -304,11 +315,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             modeBadgeLabel.trailingAnchor.constraint(equalTo: modeBadgeContainer.trailingAnchor, constant: -13)
         ])
 
-        let heroStack = UIStackView(arrangedSubviews: [heroBanner, statusLabel, modeBadgeContainer])
+        heroVersionLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        heroVersionLabel.textColor = .secondaryLabel
+        heroVersionLabel.textAlignment = .center
+        heroVersionLabel.numberOfLines = 1
+        heroVersionLabel.text = Self.shortVersionText()
+        heroVersionLabel.accessibilityLabel = "应用版本 \(Self.shortVersionText())"
+
+        let heroStack = UIStackView(arrangedSubviews: [heroBanner, statusLabel, modeBadgeContainer, heroVersionLabel])
         heroStack.axis = .vertical
         heroStack.alignment = .center
         heroStack.spacing = 8
         heroStack.setCustomSpacing(14, after: heroBanner)
+        heroStack.setCustomSpacing(6, after: modeBadgeContainer)
         heroBanner.widthAnchor.constraint(equalTo: heroStack.widthAnchor).isActive = true
 
         // 2. Live 4-step connection stepper card

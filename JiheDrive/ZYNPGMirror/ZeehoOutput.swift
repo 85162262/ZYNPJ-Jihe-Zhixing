@@ -592,6 +592,16 @@ final class ZeehoOutput {
                             }
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.01)); continue }
+                            // 仪表有的固件要收到第一帧才开始回 0x72 拉帧；先主动送一张
+                            // 占位帧把拉流泵起来，之后仍然按仪表的逐帧请求发送。
+                            if first, appFrame == nil, requiresMainFrame, mainSlot.currentLatest() == nil,
+                               let fallback = carPlayWaitingFrameImage(),
+                               let encoded = encodeFrameBuffer(fallback, at: ProcessInfo.processInfo.systemUptime,
+                                                               forceKeyframe: true) {
+                                try current.sendH264(encoded.data)
+                                first = false
+                                onLog("已主动发送 CarPlay 首帧占位，等待仪表拉帧")
+                            }
                             try current.waitForH264Request()
                             nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(targetFPS)
                             guard active else { break }

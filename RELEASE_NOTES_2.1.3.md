@@ -5,6 +5,7 @@
 ## 修复
 
 - **真机首帧占位**：`ZeehoOutput` 在「CarPlay 还没出画、应用市场也没打开」时，先推一张 1024×600 的「正在连接 CarPlay…」占位帧，避免仪表因为长时间收不到帧而关掉媒体会话。
+- **主动送首帧**：连接建立后不再死等仪表 `0x72`；先主动发一张占位关键帧，把仪表的拉流泵起来，再按逐帧请求发送。
 - **市场与 CarPlay 握手互斥**：应用市场打开时，如果 CarPlay 还在等 `7000`，先 `sameDevice.stop()` 暂停配件探针，保留极核媒体通道给市场；回 CarPlay 时整体重启会话。
 - **启动 CarPlay 先退市场**：`startSession()` 继续强制 `AppScreenHost.deactivate()`，两边不再同时抢极核输出。
 - **保留 2.0.0 的连接时序**：立即创建配件端点、30 秒控制连接超时，不自动重建。
@@ -12,7 +13,7 @@
 
 ## 版本
 
-- `CFBundleShortVersionString` 2.1.3，`CFBundleVersion` 8
+- `CFBundleShortVersionString` 2.1.3，`CFBundleVersion` 9
 - 未签名 IPA，最低 iOS 16.0
 - 保留阿龙四 Tab、ZYNPG CarPlay 接收、极核仪表推流、BMS、红果 Go 核心
 

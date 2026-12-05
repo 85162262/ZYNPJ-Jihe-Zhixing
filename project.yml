@@ -1,0 +1,122 @@
+name: JiheDrive
+
+options:
+  bundleIdPrefix: com.liruixin
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    ENABLE_BITCODE: "NO"
+
+targets:
+  JiheDrive:
+    type: application
+    platform: iOS
+    sources:
+      - path: JiheDrive
+        excludes:
+          - "Info.plist"
+          - "JiheDrive.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.zynpj.jihe
+        PRODUCT_NAME: JiheDrive
+        INFOPLIST_FILE: JiheDrive/Info.plist
+        CODE_SIGN_ENTITLEMENTS: JiheDrive/JiheDrive.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: "NO"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: JiheDrive/ZYNPGMirror/ZYNPG_JH-Bridging-Header.h
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/JiheDrive/ZYNPGMirrorCore/Crypto/include $(SRCROOT)/Frameworks"
+        OTHER_LDFLAGS: "$(inherited) -Wl,-force_load,$(SRCROOT)/Frameworks/HongguoCore.a -Wl,-u,_HongguoCoreStart -Wl,-u,_HongguoCoreStop -lresolv"
+        TDS_WIFI_NAME_DETECTION: "YES"
+    dependencies:
+      - target: JiheDriveWidget
+      - sdk: MapKit.framework
+      - sdk: CoreLocation.framework
+      - sdk: Security.framework
+      - sdk: PhotosUI.framework
+      - sdk: AVFoundation.framework
+      - sdk: SceneKit.framework
+      - sdk: ModelIO.framework
+      - sdk: WebKit.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: WidgetKit.framework
+      - sdk: ActivityKit.framework
+      - sdk: UserNotifications.framework
+      - sdk: Network.framework
+      - sdk: CoreBluetooth.framework
+      - sdk: VideoToolbox.framework
+      - sdk: CoreMedia.framework
+      - sdk: ExternalAccessory.framework
+      - sdk: AVKit.framework
+      - sdk: NetworkExtension.framework
+      - sdk: CryptoKit.framework
+      - sdk: CoreImage.framework
+      - sdk: Photos.framework
+      - sdk: ImageIO.framework
+    entitlements:
+      path: JiheDrive/JiheDrive.entitlements
+
+  JiheDriveWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: JiheDriveWidget
+        excludes:
+          - "Info.plist"
+          - "JiheDriveWidget.entitlements"
+      - path: JiheDrive/Core/WidgetSnapshot.swift
+      - path: JiheDrive/Core/WidgetLiveSync.swift
+      - path: JiheDrive/Core/ZeehoClient.swift
+      - path: JiheDrive/Core/ZeehoSigner.swift
+      - path: JiheDrive/Core/H5Client.swift
+      - path: JiheDrive/Core/KeychainStore.swift
+      - path: JiheDrive/Core/Models.swift
+      - path: JiheDrive/Core/TireService.swift
+      - path: JiheDrive/Core/RideTrackService.swift
+      - path: JiheDrive/Core/RideAnalysis.swift
+      - path: JiheDrive/Core/CommunityTask.swift
+      - path: JiheDrive/Core/SigninInfo.swift
+      - path: JiheDrive/Core/ChargeActivityAttributes.swift
+      - path: JiheDrive/Core/ChargeSession.swift
+      - path: JiheDrive/Core/BatteryInfo.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.zynpj.jihe.widget
+        PRODUCT_NAME: JiheDriveWidget
+        INFOPLIST_FILE: JiheDriveWidget/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: "16.2"
+        CODE_SIGN_ENTITLEMENTS: JiheDriveWidget/JiheDriveWidget.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+        SKIP_INSTALL: "YES"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET_EXTENSION"
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: AppIntents.framework
+      - sdk: ActivityKit.framework
+      - sdk: Security.framework
+      - sdk: CryptoKit.framework
+    entitlements:
+      path: JiheDriveWidget/JiheDriveWidget.entitlements
+
+schemes:
+  JiheDrive:
+    build:
+      targets:
+        JiheDrive: all
+        JiheDriveWidget: all
+    run:
+      config: Debug
+    archive:
+      config: Release

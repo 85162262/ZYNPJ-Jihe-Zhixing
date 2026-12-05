@@ -1,43 +1,22 @@
-# Local authentication, credentials and personal configuration
-.local/
-mfi/
-offline-mfi/
-IdentityImport/
-.env
-.env.*
-!.env.example
-*.p12
-*.p8
-*.pk8
-*.p7b
-*.cer
-*.pem
-*.key
-*.x963
-*.mobileprovision
-*.provisionprofile
-# Build output and caches
-.build/
-.build-cache/
-.swiftpm/
 build/
-build-*/
 DerivedData/
-*.app/
+Pods/
+Payload/
 *.ipa
-*.xcarchive/
-*.dSYM/
-*.log
-__pycache__/
-*.pyc
-# Xcode / macOS user state
-**/xcuserdata/
-*.xcuserstate
+*.xcworkspace
+*.xcodeproj
 .DS_Store
-# Local analysis artifacts
-analysis/
-reference/
+xcuserdata/
 
-# 红果 Go 核心静态库（由 Tools/build_hongguo_core.sh 本地产出，不入库）
-Frameworks/HongguoCore.a
-Frameworks/HongguoCore*.h
+# WorkBuddy 本地会话与记忆
+.workbuddy/
+
+analysis/carwithin/repo
+analysis/carwithin/identity_files/
+
+# 本地产物（不进仓库）
+tools/gh/
+dist/
+dist_buildlog*/
+analysis/
+demo_seat/

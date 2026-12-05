@@ -60,5 +60,5 @@ jobs:
             --repo "${{ github.repository }}" \
             --target "${{ inputs.commit }}" \
             --title "ZYNPJ 极核智行 ${TAG}" \
-            --notes-file RELEASE_NOTES_2.0.3.md \
+            --notes-file RELEASE_NOTES_2.1.0.md \
             $PRERELEASE

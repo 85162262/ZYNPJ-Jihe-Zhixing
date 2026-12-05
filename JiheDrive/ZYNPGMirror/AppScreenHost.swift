@@ -32,6 +32,8 @@ final class AppScreenHost {
     /// 核心还在启动时要执行的动作。核心就绪后自动补跑，避免用户按了一次
     /// “红果短剧”只得到一句“核心未启动”、页面停在空列表里。
     private var pendingAction: (() -> Void)?
+    /// 从手机设置页指定要打开的市场条目；等 activate / 核心启动完成后补跑。
+    private var pendingOpenAction: MarketEntry.Action?
     /// 登录成功后要自动继续的动作（播放某一集）。登录与刷剧合并后，
     /// 未登录点播放不再是“播放准备失败”，而是先扫码、扫完自动接着播。
     private var pendingAfterLogin: (() -> Void)?
@@ -180,17 +182,45 @@ final class AppScreenHost {
                     self.showStatus(result.detail)
                 }
                 self.render()
+                self.flushPendingOpenAction()
             }
         } else {
             refreshAccount()
+            flushPendingOpenAction()
         }
-        startTicker()
+        if isActive { startTicker() }
+    }
+
+    /// 手机设置页用：直接打开应用市场里的某一项。未激活时先激活，
+    /// 等核心启动完成后再补跑，避免点“红果短剧”只停在市场首页。
+    func openEntry(_ action: MarketEntry.Action) {
+        if action == .carplay {
+            deactivate()
+            return
+        }
+        if !isActive {
+            pendingOpenAction = action
+            activate()
+            return
+        }
+        guard let index = AppMarketCatalog.entries.firstIndex(where: { $0.action == action }) else { return }
+        state.page = .market
+        state.focus = index
+        activateEntry(AppMarketCatalog.entries[index])
+        render()
+    }
+
+    private func flushPendingOpenAction() {
+        guard let action = pendingOpenAction else { return }
+        pendingOpenAction = nil
+        openEntry(action)
     }
 
     func deactivate() {
         guard isActive else { return }
         isActive = false
         pendingAction = nil
+        pendingOpenAction = nil
         pendingAfterLogin = nil
         stopTicker()
         qrTask?.cancel()
@@ -283,6 +313,9 @@ final class AppScreenHost {
 
     private func activateEntry(_ entry: MarketEntry) {
         switch entry.action {
+        case .carplay:
+            AppDebugLog.shared.log(.market, "打开应用：CarPlay（返回仪表投屏）")
+            deactivate()
         case .hongguo:
             AppDebugLog.shared.log(.market, "打开应用：红果短剧")
             openHongguo(tab: .recommend)

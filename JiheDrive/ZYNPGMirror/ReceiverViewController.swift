@@ -717,6 +717,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         )
         receiver.onControlConnected = { [weak self] in
             guard let self, !LANSimulator.isActive else { return }
+            // 7000 控制连接建立后，CarPlay 拥有仪表画面；应用市场主动退出，
+            // 避免市场页一直盖在 CarPlay 上让用户以为“没识别到 CarPlay”。
+            if AppScreenHost.shared.isActive {
+                AppScreenHost.shared.deactivate()
+                self.log("CarPlay 控制连接已建立：应用市场已退出，画面交还 CarPlay")
+            }
             self.sameDevice.didConnectControl()
         }
         receiver.onVideoStarted = { [weak self] in
@@ -1977,6 +1983,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             startSimulatorSession(autoTriggered: autoTriggered, triggerReason: triggerReason)
             return
         }
+        // CarPlay 启动时应用市场必须先让出仪表画面，避免市场帧和
+        // CarPlay 会话同时抢 ZeehoOutput，出现“市场能投、CarPlay 不识别”。
+        if AppScreenHost.shared.isActive {
+            AppScreenHost.shared.deactivate()
+            log("启动 CarPlay：已退出应用市场，交还仪表画面")
+        }
         if !restartingAutomatically { networkRestartCount = 0 }
         failedAtStepIndex = nil
         failureBadgeText = nil
@@ -2812,6 +2824,17 @@ extension ReceiverViewController {
             connection.append(.control("退出 CarPlay 自动结束导航", icon: ("location.slash.fill", .systemRed), stopNavigationOnExitSwitch))
 
             return [
+                SettingsSection("桌面与应用管理", footer: "应用市场整屏由 App 绘制后投到仪表，不镜像手机画面；应用商店支持导入文件夹形式的 .zapp 扩展。", [
+                    .page("应用市场", icon: ("square.grid.2x2.fill", .systemRed), detail: {
+                        AppScreenHost.shared.isActive ? "正在仪表上运行" : "CarPlay / 红果短剧 / WorkBuddy / 小游戏 / 天气"
+                    }) { [unowned self] in self.appMarketPage() },
+                    .page("应用商店与离线安装", icon: ("square.stack.3d.up.fill", .systemPurple), detail: {
+                        "已装 \(ZappStore.shared.installed.count) 个扩展"
+                    }) { [unowned self] in self.zappStorePage() },
+                    .action("打开应用市场（投到仪表）", icon: ("play.rectangle.fill", .systemRed)) { [unowned self] in
+                        self.openAppMarket()
+                    }
+                ]),
                 SettingsSection("连接与自动唤醒", footer: "支持绑定车机 BLE 蓝牙或系统经典蓝牙后自动唤醒并加入极核热点启动 CarPlay；离开极核热点达到设定时间自动关闭，退出前可发送车机导航接管指令通知高德/苹果地图结束行程。", connection),
                 SettingsSection("CarPlay Ultra 与 OBD", footer: "支持「融合地图仪表」（苹果副屏 111 地图 + OBD 实时数据合成）、「全屏数字仪表」和「CarPlay + 悬浮条」；在 CarPlay 应用列表点击「极核仪表」或把件即可实时切屏。", [
                     .page("OBD 蓝牙设备", icon: ("dot.radiowaves.left.and.right", .systemTeal), detail: { [unowned self] in
@@ -2869,6 +2892,70 @@ extension ReceiverViewController {
     }
 
     fileprivate func wifiPage() -> SettingsPageController { wifiForm(adding: false) }
+
+    private func appMarketPage() -> SettingsPageController {
+        page("应用市场") { [unowned self] in
+            var rows: [SettingsRow] = [
+                .guide("仪表端 1024×600", icon: ("rectangle.on.rectangle", .systemRed),
+                       "整屏由 App 自绘后按 PXC 推给仪表；把件 ↑↓ 选择、SET 打开、BACK 返回。")
+            ]
+            for entry in AppMarketCatalog.entries {
+                rows.append(.action(entry.title, icon: (entry.symbolName, entry.tint), detail: { entry.subtitle }) { [unowned self] in
+                    self.openMarketEntry(entry)
+                })
+            }
+            rows.append(.action("打开应用市场首页", icon: ("square.grid.2x2.fill", .systemRed)) { [unowned self] in
+                self.openAppMarket()
+            })
+            return [SettingsSection("应用", footer: "CarPlay 是系统投屏入口；红果短剧、WorkBuddy、小游戏合集、天气空气都在仪表上运行。", rows)]
+        }
+    }
+
+    private func zappStorePage() -> SettingsPageController {
+        page("应用商店与离线安装") { [unowned self] in
+            let builtin = AppMarketCatalog.entries.map { entry in
+                SettingsRow.action(entry.title, icon: (entry.symbolName, entry.tint), detail: { entry.subtitle }) { [unowned self] in
+                    self.openMarketEntry(entry)
+                }
+            }
+            var extensions = ZappStore.shared.installed.map { zapp in
+                SettingsRow.page(zapp.manifest.name,
+                                 icon: (zapp.manifest.icon ?? "square.stack.3d.up.fill", .systemPurple),
+                                 detail: { "v\(zapp.manifest.version)" }) {
+                    ZappPreviewController(zapp: zapp)
+                }
+            }
+            extensions.append(.action("从文件导入 .zapp", icon: ("square.and.arrow.down.fill", .systemBlue)) { [unowned self] in
+                self.importZapp()
+            })
+            return [
+                SettingsSection("内置应用", footer: "内置应用由 App 直接绘制到仪表，不需要安装。", builtin),
+                SettingsSection("已安装扩展",
+                                footer: "离线 .zapp 使用文件夹包：根目录放 manifest.json（id / name / version / entry），入口 HTML 与资源放同目录。当前支持文件夹形式，zip 包后续支持。",
+                                extensions)
+            ]
+        }
+    }
+
+    private func openMarketEntry(_ entry: MarketEntry) {
+        AppScreenHost.shared.openEntry(entry.action)
+        AppDebugLog.shared.log(.market, "设置页打开应用：\(entry.title)")
+        settingsNavigation?.dismiss(animated: true)
+    }
+
+    private func importZapp() {
+        ZappImportCoordinator.shared.present(from: settingsNavigation ?? self) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let zapp):
+                self.log("已导入 .zapp 扩展：\(zapp.manifest.name) v\(zapp.manifest.version)")
+                self.reloadVisibleSettings()
+                self.alert("导入成功", "\(zapp.manifest.name) v\(zapp.manifest.version) 已安装，可在「已安装扩展」里打开预览。")
+            case .failure(let error):
+                self.alert("导入失败", error.localizedDescription)
+            }
+        }
+    }
 
     private func wifiForm(adding: Bool) -> SettingsPageController {
         let editable = !running && !waitingForNetwork

@@ -5,6 +5,8 @@ import UIKit
 /// 应用市场里的一张卡片。仪表端与 iPhone 端共用同一份目录。
 struct MarketEntry: Identifiable {
     enum Action: Equatable {
+        /// 回到 CarPlay 仪表投屏：退出应用市场，把画面交还给 CarPlay。
+        case carplay
         /// 红果短剧一个入口装下推荐、排行榜与历史观看（参考 TV 端的左侧栏）。
         case hongguo
         case workbuddy
@@ -123,6 +125,9 @@ final class AppDebugLog {
 
 enum AppMarketCatalog {
     static let entries: [MarketEntry] = [
+        MarketEntry(id: "carplay", title: "CarPlay", subtitle: "返回 iPhone 投屏 / 仪表画面",
+                    tint: UIColor(red: 0.20, green: 0.52, blue: 0.96, alpha: 1),
+                    symbolName: "carplay", badge: "系统", action: .carplay),
         MarketEntry(id: "hongguo", title: "红果短剧", subtitle: "推荐 · 排行榜 · 历史观看 · 把手控制",
                     tint: UIColor(red: 0.953, green: 0.365, blue: 0.482, alpha: 1),
                     symbolName: "play.rectangle.fill", badge: "已安装", action: .hongguo),

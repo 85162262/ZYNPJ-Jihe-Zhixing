@@ -28,6 +28,8 @@ final class AppScreenHost {
 
     var onLog: ((String) -> Void)?
     var onActiveChange: ((Bool) -> Void)?
+    /// 在市场里选中 CarPlay：退出市场后由上层把 CarPlay 会话拉起来。
+    var onRequestCarPlay: (() -> Void)?
 
     /// 核心还在启动时要执行的动作。核心就绪后自动补跑，避免用户按了一次
     /// “红果短剧”只得到一句“核心未启动”、页面停在空列表里。
@@ -196,6 +198,7 @@ final class AppScreenHost {
     func openEntry(_ action: MarketEntry.Action) {
         if action == .carplay {
             deactivate()
+            onRequestCarPlay?()
             return
         }
         if !isActive {
@@ -316,6 +319,7 @@ final class AppScreenHost {
         case .carplay:
             AppDebugLog.shared.log(.market, "打开应用：CarPlay（返回仪表投屏）")
             deactivate()
+            onRequestCarPlay?()
         case .hongguo:
             AppDebugLog.shared.log(.market, "打开应用：红果短剧")
             openHongguo(tab: .recommend)

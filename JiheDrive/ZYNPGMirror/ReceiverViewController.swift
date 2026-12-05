@@ -657,6 +657,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         AppScreenHost.shared.onActiveChange = { [weak self] active in
             self?.log(active ? "应用市场：已接管仪表画面" : "应用市场：已退出，回到仪表")
         }
+        // 仪表市场里选中 CarPlay：退出市场后确保 CarPlay 会话在跑。
+        AppScreenHost.shared.onRequestCarPlay = { [weak self] in
+            self?.resumeCarPlayFromMarket()
+        }
         receiver.onUltraProbeUpdate = { [weak self] report in
             guard let self else { return }
             self.ultraProbeReport = report
@@ -1173,6 +1177,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         default: coreLine = "红果核心：\(core.state.detail)。"
         }
         presentAppMarketAlert(message: "应用市场已投到仪表。\(coreLine)\n把件 * 键短按可随时开合市场（↑↓ 选择、SET 确认、BACK 返回）。\n红果短剧一个入口装下推荐、排行榜与历史观看（仪表左侧栏切换）；登录已并入刷剧：进推荐或点播放时仪表会自动弹出二维码，用手机红果 App 扫码即可，扫完自动接着播。")
+    }
+
+    /// 应用市场里选中 CarPlay：退出市场后把 CarPlay 会话拉起来；
+    /// 已经投屏则只要一个关键帧，让仪表立刻从市场画面切回 CarPlay。
+    private func resumeCarPlayFromMarket() {
+        guard !LANSimulator.isActive else { return }
+        if running && (receivedVideo || probeStep == .controlConnected) {
+            receiver.requestKeyFrame(reason: "退出应用市场返回 CarPlay")
+            log("应用市场：已切回 CarPlay 画面")
+            return
+        }
+        if running {
+            stop()
+        }
+        log("应用市场：正在启动 CarPlay 会话…")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, !self.running else { return }
+            self.startSession(autoTriggered: false, triggerReason: "应用市场选择 CarPlay")
+        }
     }
 
     private func presentAppMarketAlert(message: String) {

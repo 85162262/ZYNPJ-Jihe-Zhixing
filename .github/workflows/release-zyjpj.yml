@@ -1,0 +1,64 @@
+name: Release ZYNPJ IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Build run ID containing ZYNPJ-Jihe-v2-unsigned-ipa
+        required: true
+      tag:
+        description: Release tag, for example v2.0.2
+        required: true
+      commit:
+        description: Commit SHA the tag should point to
+        required: true
+      prerelease:
+        description: Mark this release as a pre-release
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download IPA artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          gh run download "${{ inputs.run_id }}" \
+            --repo "${{ github.repository }}" \
+            --name ZYNPJ-Jihe-v2-unsigned-ipa \
+            -D dist
+          IPA=$(find dist -name '*.ipa' -type f | head -1)
+          test -n "$IPA"
+          TAG="${{ inputs.tag }}"
+          VERSION="${TAG#v}"
+          cp "$IPA" "ZYNPJ-Jihe-${VERSION}-unsigned.ipa"
+          sha256sum "ZYNPJ-Jihe-${VERSION}-unsigned.ipa" | tee SHA256.txt
+          ls -lh "ZYNPJ-Jihe-${VERSION}-unsigned.ipa"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          VERSION="${TAG#v}"
+          PRERELEASE=""
+          if [ "${{ inputs.prerelease }}" = "true" ]; then PRERELEASE="--prerelease"; fi
+          gh release create "$TAG" \
+            "ZYNPJ-Jihe-${VERSION}-unsigned.ipa" \
+            --repo "${{ github.repository }}" \
+            --target "${{ inputs.commit }}" \
+            --title "ZYNPJ 极核智行 ${TAG}" \
+            --notes-file RELEASE_NOTES_2.1.0.md \
+            $PRERELEASE

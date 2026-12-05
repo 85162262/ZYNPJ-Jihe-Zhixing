@@ -1,0 +1,70 @@
+name: Build ZYNPJ merged IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate project
+        run: |
+          xcodegen generate
+          grep -n "ZYNPGMirror" JiheDrive.xcodeproj/project.pbxproj | head -5 || true
+
+      - name: Build unsigned app
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project JiheDrive.xcodeproj \
+            -scheme JiheDrive \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS=arm64 \
+            build 2>&1 | tee xcodebuild.log
+
+      - name: Package IPA
+        if: success()
+        run: |
+          APP="build/Build/Products/Release-iphoneos/JiheDrive.app"
+          test -d "$APP" || { echo "app not found: $APP"; find build/Build/Products -maxdepth 2 -type d | head -40; exit 1; }
+          rm -rf Payload out && mkdir -p Payload out
+          cp -R "$APP" Payload/
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' Payload/JiheDrive.app/Info.plist || true
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/JiheDrive.app/Info.plist || true
+          zip -qry out/ZYNPJ-Jihe-v2-unsigned.ipa Payload
+          ls -lh out/
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log
+          retention-days: 7
+
+      - name: Upload IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZYNPJ-Jihe-v2-unsigned-ipa
+          path: out/ZYNPJ-Jihe-v2-unsigned.ipa
+          retention-days: 30

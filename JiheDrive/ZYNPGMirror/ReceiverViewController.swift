@@ -129,6 +129,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var lastAutoWakeTriggerReason: String?
     private var autoStartBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
+    /// 免重启恢复：iAP2 全通但 7000 不连接时，最多自动重建 2 次。
+    private var sessionRecoveryAttempt = 0
+    private var recoveringSession = false
+    private var recoveryWorkItem: DispatchWorkItem?
+    private var accessoryTeardownWorkItem: DispatchWorkItem?
+    private var altScreenAutoDisableHandled = false
+
     private var probeStep: SameDeviceProbe.Step = .idle
     private var zeehoPhase: ZeehoStreamPhase = .idle
     private var failedAtStepIndex: Int?
@@ -717,11 +724,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         )
         receiver.onControlConnected = { [weak self] in
             guard let self, !LANSimulator.isActive else { return }
+            self.sessionRecoveryAttempt = 0
+            self.recoveringSession = false
             self.sameDevice.didConnectControl()
         }
         receiver.onVideoStarted = { [weak self] in
             guard let self, self.running, !self.receivedVideo else { return }
             self.receivedVideo = true
+            self.sessionRecoveryAttempt = 0
+            self.recoveringSession = false
+            self.recoveryWorkItem?.cancel()
+            self.recoveryWorkItem = nil
             self.endAutoStartBackgroundTask()
             self.networkStartupTask?.cancel()
             self.networkStartupTask = nil
@@ -776,6 +789,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         sameDevice.onLog = { [weak self] in self?.log($0) }
         sameDevice.onFinished = { [weak self] message in
             guard let self, !LANSimulator.isActive else { return }
+            // iAP2 认证、识别、0x4300 都成功，唯独 iOS 不来连 7000：
+            // 典型是上一次 CarPlay 会话在 iOS 侧没释放。先关 RTSP，再延迟
+            // 销毁配件端点，然后自动重建，最多 2 次，不需要重启手机。
+            if self.running, !self.receivedVideo, self.sessionRecoveryAttempt < 2,
+               message.contains("未收到 CarPlay 控制连接") {
+                self.recoverCarPlaySession(reason: message)
+                return
+            }
             let failedIdx = self.probeStep.rawValue >= SameDeviceProbe.Step.identified.rawValue ? 2 : 1
             self.stop(preserveFailure: true)
             self.failedAtStepIndex = failedIdx
@@ -1972,11 +1993,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshConnectionSteps()
     }
 
-    private func startSession(autoTriggered: Bool, triggerReason: String?) {
+    private func startSession(autoTriggered: Bool, triggerReason: String?, isRecovery: Bool = false) {
         if LANSimulator.isActive {
             startSimulatorSession(autoTriggered: autoTriggered, triggerReason: triggerReason)
             return
         }
+        if !isRecovery {
+            sessionRecoveryAttempt = 0
+            recoveringSession = false
+            recoveryWorkItem?.cancel()
+            recoveryWorkItem = nil
+        }
+        // 新会话开始前取消上一轮延迟拆端点的任务；SameDeviceProbe.start
+        // 自己会先 stopOnQueue，把旧端点和旧连接清掉。
+        accessoryTeardownWorkItem?.cancel()
+        accessoryTeardownWorkItem = nil
         if !restartingAutomatically { networkRestartCount = 0 }
         failedAtStepIndex = nil
         failureBadgeText = nil
@@ -2221,6 +2252,58 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
+    /// iAP2 认证/识别/0x4300 都成功，但 iOS 始终不来连 7000。
+    /// 先关 RTSP，再延迟销毁配件端点，让 iOS 把上一次 CarPlay 会话标记结束；
+    /// 随后自动重建，最多 2 次。第二次仍失败才回到原来的失败提示。
+    private func recoverCarPlaySession(reason: String) {
+        guard running, !recoveringSession else { return }
+        recoveringSession = true
+        sessionRecoveryAttempt += 1
+        let attempt = sessionRecoveryAttempt
+        if attempt == 2 {
+            // 最后一次兜底：换一个本机配件 ID，让 iOS 把它当成新的
+            // Wi-Fi 配件，而不是复用上一次卡住的 CarPlay 会话缓存。
+            UserDefaults.standard.removeObject(forKey: "receiverDeviceID")
+            log("第二次重建：已轮换本机配件 ID，绕过 iOS 旧的 CarPlay 会话缓存")
+        }
+        log("未收到 CarPlay 控制连接，正在重建配件会话（第 \(attempt)/2 次，免重启）")
+        startButton.isEnabled = false
+        setStatus("正在重建会话", badge: "第 \(attempt)/2 次", tint: .systemOrange,
+                  symbol: "arrow.triangle.2.circlepath", pulsing: true)
+        stopDisconnectWatchdog()
+        // 顺序很关键：先断 7000 的 RTSP 会话，让 iPhone 认为 CarPlay 已结束；
+        // 0.9 秒后再拆 iAP2 配件端点；再等 1 秒才重新认证。
+        receiver.stop()
+        scheduleAccessoryTeardown(after: 0.9)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.running, self.recoveringSession else { return }
+            self.recoveringSession = false
+            self.startSession(autoTriggered: false, triggerReason: "重建 CarPlay 会话", isRecovery: true)
+        }
+        recoveryWorkItem?.cancel()
+        recoveryWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.9, execute: work)
+    }
+
+    private func scheduleAccessoryTeardown(after delay: TimeInterval) {
+        accessoryTeardownWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.sameDevice.stop()
+        }
+        accessoryTeardownWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func manualRebuildCarPlaySession() {
+        guard running else {
+            log("CarPlay 当前未运行：直接点「开始投屏」即可")
+            return
+        }
+        guard !recoveringSession else { return }
+        sessionRecoveryAttempt = 0
+        recoverCarPlaySession(reason: "设置页手动重建")
+    }
+
     private func stop(preserveFailure: Bool = false,
                       endNavigationIfEnabled: Bool = false,
                       reason: String = "退出 CarPlay",
@@ -2247,6 +2330,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func finishStop(preserveFailure: Bool) {
         stoppingGracefully = false
+        recoveryWorkItem?.cancel()
+        recoveryWorkItem = nil
+        recoveringSession = false
+        sessionRecoveryAttempt = 0
         endAutoStartBackgroundTask()
         stopDisconnectWatchdog()
         localStartupID = nil
@@ -2265,8 +2352,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         keepAlive.stop()
         receiver.onListening = nil
-        sameDevice.stop()
+        // 先断 RTSP，再延迟销毁 iAP2 配件端点。反过来会让 iOS 留下
+        // 一个“CarPlay 仍在进行”的僵尸会话，下次只能重启手机。
         receiver.stop()
+        scheduleAccessoryTeardown(after: 1.0)
         UIApplication.shared.isIdleTimerDisabled = false
         setEditing(true)
         updateIdleSummary()
@@ -2475,12 +2564,29 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func altScreenSwitchChanged() {
+        altScreenAutoDisableHandled = false
         UserDefaults.standard.set(altScreenSwitch.isOn, forKey: "carPlayAltScreenEnabled_v2")
         ultraProbeReport.altScreenEnabled = altScreenSwitch.isOn
         if running {
             log("已\(altScreenSwitch.isOn ? "开启" : "关闭")苹果副屏地图流（将在下次启动投屏时生效）")
         }
         reloadVisibleSettings()
+    }
+
+    /// 副屏 111 目前只做 H.264；iPhone 一旦按 HEVC 发流就会解帧失败。
+    /// 失败后自动关掉 altScreen，下一次启动直接请求主屏 110，避免每次
+    /// 都先黑屏等 111 超时，也避免把 CarPlay 会话拖进异常状态。
+    private func autoDisableAltScreenAfterHEVCFailure() {
+        guard !altScreenAutoDisableHandled else { return }
+        altScreenAutoDisableHandled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.altScreenSwitch.isOn else { return }
+            self.altScreenSwitch.setOn(false, animated: true)
+            UserDefaults.standard.set(false, forKey: "carPlayAltScreenEnabled_v2")
+            self.ultraProbeReport.altScreenEnabled = false
+            self.log("副屏 111 HEVC 解码失败，已自动关闭副屏；下次启动直接请求主屏 110")
+            self.reloadVisibleSettings()
+        }
     }
 
     @objc private func showAllBleSwitchChanged() {
@@ -2664,6 +2770,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func log(_ message: String) {
+        // 副屏 111 的 HEVC 配置解不了：自动关掉 altScreen，避免下一次
+        // 启动又先请求 111、黑屏十几秒，甚至把会话拖死。
+        if message.contains("不支持的 HEVC 配置") || message.contains("副屏 111 解帧异常") {
+            autoDisableAltScreenAfterHEVCFailure()
+        }
         // 按应用归类写一份，设置页的「应用市场日志」与系统 os_log 都能看到。
         AppDebugLog.shared.logAuto(message)
         let timestamp = Self.logTimeFormatter.string(from: Date())
@@ -2850,7 +2961,10 @@ extension ReceiverViewController {
                     .page("模拟器地址", icon: ("network", .systemTeal), detail: {
                         LANSimulator.isActive ? "\(LANSimulator.host):\(LANSimulator.port) · 已启用"
                             : LANSimulator.isEnabled ? "未填地址 · 不生效" : "未启用"
-                    }) { [unowned self] in self.simulatorPage() }
+                    }) { [unowned self] in self.simulatorPage() },
+                    .action("重建 CarPlay 会话（免重启）", icon: ("arrow.triangle.2.circlepath", .systemOrange)) { [unowned self] in
+                        self.manualRebuildCarPlaySession()
+                    }
                 ]),
                 SettingsSection("固件、证书与日志", [
                     .page("Wi-Fi 固件 OTA", icon: ("arrow.down.circle.fill", .systemGray), detail: {

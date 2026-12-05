@@ -133,8 +133,11 @@ final class NativeReceiver {
             self.stopOnQueue()
             self.startZeehoOutput(configuration)
             // 真机模式才会建立 RTSP 监听并走 MFi / iAP2 配件认证。
-            do { self.airPlayIdentity = try AirPlayCredentials() }
-            catch { self.fail("AirPlay 身份创建失败：\(error.localizedDescription)"); return }
+            guard let airPlay = AirPlayCredentials.shared else {
+                self.fail("AirPlay 身份创建失败")
+                return
+            }
+            self.airPlayIdentity = airPlay
             self.listen(configuration: configuration, identity: identity, port: configuration.port, onReady: listening)
         }
     }
@@ -185,6 +188,24 @@ final class NativeReceiver {
             // Same-device CarPlay connects straight to localIP:port delivered over iAP2 0x4301,
             // so omitting Bonjour avoids idle mDNSResponder IPC failures (-65569).
             let candidate = try NWListener(using: .tcp, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
+            // iOS 16 在 0x4301 之后还会查 _airplay._tcp；不广播 Bonjour 时
+            // iPhone 可能停在「已请求 CarPlay」而不向 7000 建 RTSP。
+            if let airPlay = airPlayIdentity {
+                var txt = NWTXTRecord()
+                txt["deviceid"] = configuration.deviceID
+                txt["features"] = "0x44540380,0x61"
+                txt["flags"] = "0x4"
+                txt["model"] = "AirPlayGeneric1,1"
+                txt["protovers"] = "1.1"
+                txt["pi"] = airPlay.identifier
+                txt["pk"] = airPlay.publicKeyHex
+                txt["srcvers"] = "509.0"
+                let suffix = configuration.deviceID.replacingOccurrences(of: ":", with: "").suffix(6)
+                candidate.service = NWListener.Service(
+                    name: "ZYNPJ_JH-\(suffix)",
+                    type: "_airplay._tcp", domain: nil, txtRecord: txt.data)
+                log("AirPlay Bonjour 已发布：_airplay._tcp，pk=\(airPlay.publicKeyHex.prefix(8))…")
+            }
             listener = candidate
             candidate.stateUpdateHandler = { [weak self, weak candidate] state in
                 guard let self, let candidate, self.generation == generation, self.listener === candidate else { return }

@@ -103,8 +103,12 @@ final class SameDeviceProbe: @unchecked Sendable {
             ? nil
             : try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password,
                                          channel: configuration.wifiChannel)
+        let publicKeyHex = AirPlayCredentials.shared?.publicKeyHex ?? ""
+        log("CarPlay 0x4301：port=\(configuration.port)，pk=\(publicKeyHex.prefix(8))…，srcvers=280.33.8")
         try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
-            deviceID: configuration.deviceID, wifi: wifi))
+            deviceID: configuration.deviceID,
+            publicKeyHex: publicKeyHex,
+            wifi: wifi))
         if wifi == nil {
             log("模拟器模式：会话请求不带 Wi-Fi 组，直接让 iOS 连当前局域网地址 \(configuration.address):\(configuration.port)")
         }

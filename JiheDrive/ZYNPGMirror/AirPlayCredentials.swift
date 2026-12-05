@@ -61,6 +61,15 @@ enum WiFiCredentials {
 final class AirPlayCredentials {
     let signingKey: Curve25519.Signing.PrivateKey
     let identifier: String
+
+    /// 0x4301 的 param 4 要带接收端 Ed25519 公钥；AirPlay Bonjour 的 pk 也用同一把。
+    var publicKeyHex: String {
+        signingKey.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// NativeReceiver 和 SameDeviceProbe 必须用同一份 AirPlay 身份，
+    /// 否则 0x4301 里的公钥和 7000 端口实际使用的私钥对不上，iOS 16 会拒绝建会话。
+    static let shared: AirPlayCredentials? = try? AirPlayCredentials()
     private func pairingQuery(_ identifier: String) -> [String: Any] {
         let account = SHA256.hash(data: Data(identifier.utf8)).map { String(format: "%02x", $0) }.joined()
         return [kSecClass as String: kSecClassGenericPassword,

@@ -37,17 +37,24 @@ public enum AccessoryMessages {
             IAP2Parameter(id: 2, value: Data()), IAP2Parameter(id: 4, value: Data())]))
         return IAP2Message(id: 0x1d01, parameters: fields)
     }
-    public static func startSession(address: String, port: UInt16, deviceID: String, wifi: WiFi? = nil) throws -> IAP2Message {
-        // sendCarPlayStartSessionManual calls appendU32TLV for parameter 2.
+    public static func startSession(address: String, port: UInt16, deviceID: String,
+                                    publicKeyHex: String, wifi: WiFi? = nil) throws -> IAP2Message {
+        // iOS 16 的 0x4301：param 2 是 AirPlay RTSP 端口，param 3 是接收端 deviceID，
+        // param 4 必须带接收端 Ed25519 公钥（小写 hex），param 5 是 280.33.8；
+        // 少了公钥时 iOS 会接受消息，但不会向 7000 建 AirPlay 会话。
         let portBytes = Data([0, 0, UInt8(truncatingIfNeeded: port >> 8), UInt8(truncatingIfNeeded: port)])
-        var fields = [try group(0, [string(0, address)])]
+        var fields: [IAP2Parameter] = []
         if let wifi {
-            // Wireless group with single-byte channel and security fields.
+            // 无线 CarPlay：只带 WirelessAttributes，不再塞 group 0 的 USB 地址，
+            // 否则 iOS 16 可能按有线传输去等 USB，永远不来连 7000。
             fields.append(try group(1, [string(0, wifi.ssid), string(1, wifi.password),
                 IAP2Parameter(id: 2, value: Data([wifi.channel])), string(3, address),
                 IAP2Parameter(id: 4, value: Data([wifi.password.isEmpty ? 0 : 2]))]))
+        } else {
+            fields.append(try group(0, [string(0, address)]))
         }
-        fields += [IAP2Parameter(id: 2, value: portBytes), string(3, deviceID), string(4, ""), string(5, "509.11")]
+        fields += [IAP2Parameter(id: 2, value: portBytes), string(3, deviceID),
+                   string(4, publicKeyHex), string(5, "280.33.8")]
         return IAP2Message(id: 0x4301, parameters: fields)
     }
 }

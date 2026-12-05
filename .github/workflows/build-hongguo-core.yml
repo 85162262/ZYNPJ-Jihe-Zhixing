@@ -1,0 +1,58 @@
+name: build-hongguo-core
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "HongguoCorePatch/**"
+      - ".github/workflows/build-hongguo-core.yml"
+
+jobs:
+  core:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout hongguo-tv core
+        run: |
+          git clone --depth 1 https://github.com/aston314/hongguo-tv.git "$RUNNER_TEMP/hongguo-tv"
+
+      - name: Apply iOS entry points
+        run: |
+          cp HongguoCorePatch/ios_export.go "$RUNNER_TEMP/hongguo-tv/core/cmd/hongguotv/ios_export.go"
+          python3 - <<'PY'
+          import pathlib
+          base = pathlib.Path(__import__('os').environ['RUNNER_TEMP']) / 'hongguo-tv/core/cmd/hongguotv'
+          unix = base / 'media_cache_lease_unix.go'
+          other = base / 'media_cache_lease_other.go'
+          text = unix.read_text()
+          text = text.replace('//go:build unix', '//go:build unix && !ios', 1)
+          unix.write_text(text)
+          text = other.read_text()
+          text = text.replace('//go:build !unix', '//go:build !unix || ios', 1)
+          other.write_text(text)
+          PY
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+
+      - name: Build arm64 static library
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CLANG=$(xcrun --sdk iphoneos -f clang)
+          mkdir -p "$GITHUB_WORKSPACE/Frameworks"
+          cd "$RUNNER_TEMP/hongguo-tv"
+          CGO_ENABLED=1 GOOS=ios GOARCH=arm64 \
+            CC="$CLANG -arch arm64 -isysroot $SDK -miphoneos-version-min=16.0" \
+            go build -trimpath -buildmode=c-archive \
+            -o "$GITHUB_WORKSPACE/Frameworks/HongguoCore.a" \
+            ./core/cmd/hongguotv 2>&1 | tee "$GITHUB_WORKSPACE/Frameworks/build.log"
+          ls -lh "$GITHUB_WORKSPACE/Frameworks"
+
+      - name: Upload core
+        uses: actions/upload-artifact@v4
+        with:
+          name: HongguoCore-ios-arm64
+          path: Frameworks/
+          if-no-files-found: error

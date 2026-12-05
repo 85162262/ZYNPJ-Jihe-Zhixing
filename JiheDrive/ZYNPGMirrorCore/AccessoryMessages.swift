@@ -47,8 +47,10 @@ public enum AccessoryMessages {
         if let wifi {
             // 无线 CarPlay：只带 WirelessAttributes，不再塞 group 0 的 USB 地址，
             // 否则 iOS 16 可能按有线传输去等 USB，永远不来连 7000。
+            // group 1 的 0x0003 按协议是 link-local IPv6；这里不写 IPv4，
+            // 让 iOS 走 _airplay._tcp 的 host 解析，避免 4 字节地址被当成 IPv6 解析失败。
             fields.append(try group(1, [string(0, wifi.ssid), string(1, wifi.password),
-                IAP2Parameter(id: 2, value: Data([wifi.channel])), string(3, address),
+                IAP2Parameter(id: 2, value: Data([wifi.channel])),
                 IAP2Parameter(id: 4, value: Data([wifi.password.isEmpty ? 0 : 2]))]))
         } else {
             fields.append(try group(0, [string(0, address)]))

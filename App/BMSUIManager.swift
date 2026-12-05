@@ -225,7 +225,7 @@ final class BMSUIManager {
             lines.append("单体压差：\(String(format: "%.0f", delta * 1000)) mV")
         }
         if !reading.cells.isEmpty {
-            lines.append("单体：\(reading.cells.map { String(format: "%.2f", $0) }.joined(separator: " / ")) V")
+            lines.append("单体：\(reading.cells.compactMap { $0 }.map { String(format: "%.2f", $0) }.joined(separator: " / ")) V")
         }
         label.text = lines.joined(separator: "\n")
         return label

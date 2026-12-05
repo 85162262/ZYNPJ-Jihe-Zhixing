@@ -10,6 +10,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Build Hongguo Go core
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/aston314/hongguo-tv.git "$RUNNER_TEMP/hongguo-tv"
+          cp HongguoCorePatch/ios_export.go "$RUNNER_TEMP/hongguo-tv/core/cmd/hongguotv/ios_export.go"
+          python3 - <<'PY'
+          import pathlib, os
+          base = pathlib.Path(os.environ['RUNNER_TEMP']) / 'hongguo-tv/core/cmd/hongguotv'
+          unix = base / 'media_cache_lease_unix.go'
+          other = base / 'media_cache_lease_other.go'
+          text = unix.read_text().replace('//go:build unix', '//go:build unix && !ios', 1)
+          unix.write_text(text)
+          text = other.read_text().replace('//go:build !unix', '//go:build !unix || ios', 1)
+          other.write_text(text)
+          PY
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+
+      - name: Compile arm64 static library
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CLANG=$(xcrun --sdk iphoneos -f clang)
+          mkdir -p Frameworks
+          cd "$RUNNER_TEMP/hongguo-tv"
+          CGO_ENABLED=1 GOOS=ios GOARCH=arm64 \
+            CC="$CLANG -arch arm64 -isysroot $SDK -miphoneos-version-min=16.0" \
+            go build -trimpath -buildmode=c-archive \
+            -o "$GITHUB_WORKSPACE/Frameworks/HongguoCore.a" \
+            ./core/cmd/hongguotv 2>&1 | tee "$GITHUB_WORKSPACE/Frameworks/build.log"
+          ls -lh "$GITHUB_WORKSPACE/Frameworks"
+
       - name: Install XcodeGen
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
@@ -20,6 +54,7 @@ jobs:
       - name: Generate project
         run: |
           xcodegen generate
+          grep -n "force_load" JiheDrive.xcodeproj/project.pbxproj | head -5
           grep -n "ZYNPGMirror" JiheDrive.xcodeproj/project.pbxproj | head -5 || true
 
       - name: Build unsigned app

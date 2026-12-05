@@ -219,27 +219,6 @@ final class AppScreenHost {
         openEntry(action)
     }
 
-    /// 手机设置页用：直接打开应用市场里的某一项。未激活时先激活，
-    /// 等核心启动完成后再补跑，避免点“红果短剧”只停在市场首页。
-    func openEntry(_ action: MarketEntry.Action) {
-        if !isActive {
-            pendingOpenAction = action
-            activate()
-            return
-        }
-        guard let index = AppMarketCatalog.entries.firstIndex(where: { $0.action == action }) else { return }
-        state.page = .market
-        state.focus = index
-        activateEntry(AppMarketCatalog.entries[index])
-        render()
-    }
-
-    private func flushPendingOpenAction() {
-        guard let action = pendingOpenAction else { return }
-        pendingOpenAction = nil
-        openEntry(action)
-    }
-
     func deactivate() {
         guard isActive else { return }
         isActive = false

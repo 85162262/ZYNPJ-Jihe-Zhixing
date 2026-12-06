@@ -74,6 +74,11 @@ final class VehicleBluetoothAutoStartManager: NSObject, CBCentralManagerDelegate
     private var routeObserver: NSObjectProtocol?
     private var manualScanRequested = false
     private var userDisconnecting = false
+    private var _engineStarted = false
+
+    /// 自动唤醒引擎是否真的在跑：冷启动没调 `bootstrapOnLaunch()` 时这里会是 false，
+    /// 设置页直接显示出来，避免“开关是开的但其实没武装”。
+    var isEngineStarted: Bool { lock.withLock { _engineStarted } }
 
     private var _enabled: Bool
     private var _bluetoothState: CBManagerState = .unknown
@@ -134,6 +139,7 @@ final class VehicleBluetoothAutoStartManager: NSObject, CBCentralManagerDelegate
     // MARK: - Lifecycle & Control
 
     func startIfConfigured() {
+        lock.withLock { _engineStarted = true }
         installClassicRouteObserver()
         wireOBDAutoTrigger()
         bleQueue.async { [weak self] in
@@ -259,6 +265,12 @@ final class VehicleBluetoothAutoStartManager: NSObject, CBCentralManagerDelegate
             self.emitLog("已解绑车机唤醒 BLE 蓝牙")
             self.emitSnapshotNowOnQueue()
         }
+    }
+
+    /// 设置页“立即测试”走真实链路：fireTrigger → AppAutoStartCoordinator → 启动 CarPlay。
+    /// 之前按钮直接调 VC 的 handleAutoStartTrigger，绕过了引擎，测不出武装没武装。
+    func testTrigger() {
+        fireTrigger(reason: "手动测试蓝牙自动唤醒")
     }
 
     func refreshClassicDevices() {
@@ -742,6 +754,23 @@ final class AppAutoStartCoordinator: @unchecked Sendable {
             )
         case .suppressed:
             break
+        }
+    }
+
+    /// 处理 zynpgjh://start 与 zynpgjh://stop。
+    /// Info.plist 里早就注册了 zynpgjh，但一直没人接这个 URL，快捷指令里的
+    /// “打开 URL” 实际只是把 App 拉到前台、不会启动投屏。
+    func handleOpenURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "zynpgjh" else { return false }
+        switch (url.host ?? url.path).trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() {
+        case "start":
+            requestStart(reason: "URL Scheme zynpgjh://start", bypassCooldown: true)
+            return true
+        case "stop":
+            requestStop(reason: "URL Scheme zynpgjh://stop")
+            return true
+        default:
+            return false
         }
     }
 

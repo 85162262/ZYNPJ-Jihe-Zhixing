@@ -3404,6 +3404,7 @@ extension ReceiverViewController {
 
             var statusRows: [SettingsRow] = [
                 .control("连接车机蓝牙自动启动 CarPlay", icon: ("bolt.horizontal.circle.fill", .systemBlue), self.btAutoStartSwitch),
+                .info("自动唤醒引擎", self.btAutoStartManager.isEngineStarted ? "已就绪" : "未启动（需彻底退出 App 后重开）"),
                 .info("BLE 唤醒设备", bleDetail),
                 .info("经典蓝牙（音频/免提）", classicDetail)
             ]
@@ -3412,7 +3413,7 @@ extension ReceiverViewController {
             }
             if snap.hasAnyBinding {
                 statusRows.append(.action("立即测试自动启动流程", icon: ("play.circle.fill", .systemGreen)) { [unowned self] in
-                    self.handleAutoStartTrigger(reason: "手动测试蓝牙自动唤醒")
+                    self.btAutoStartManager.testTrigger()
                 })
             }
 
@@ -3497,9 +3498,9 @@ extension ReceiverViewController {
             ]
 
             return [
-                SettingsSection("自动唤醒状态", footer: "开启后，检测到已绑定车机 BLE 或经典蓝牙连接时，会自动切入极核 Wi-Fi 并启动 CarPlay。建议同时完成手机本地蓝牙广播授权，并允许通知以便在后台提醒一键进屏。", statusRows),
-                SettingsSection("绑定车机 BLE 蓝牙（支持后台唤醒）", footer: "基于 iOS CoreBluetooth 后台状态恢复机制：手机开机或 App 处于后台时，BLE 一旦连接成功即可唤醒 App 自动启动（强杀后台后需重新打开一次或配合下方快捷指令）。", bleRows),
-                SettingsSection("绑定车机经典蓝牙（系统蓝牙音频/免提）", footer: "若车辆未开放 BLE 唤醒广播，可先在 iOS「设置 › 蓝牙」连上极核车机，再回到此处点击绑定。", classicRows),
+                SettingsSection("自动唤醒状态", footer: "开启后，App 仍驻留（前台，或后台未被系统回收）时，检测到已绑定车机 BLE 或经典蓝牙连接会自动切入极核 Wi-Fi 并启动 CarPlay。App 被上划清掉后，iOS 不会因车机蓝牙再拉起任何代码，请用下方快捷指令自动化。", statusRows),
+                SettingsSection("绑定车机 BLE 蓝牙（唯一支持后台唤醒）", footer: "基于 iOS CoreBluetooth 状态恢复：绑定后 App 会向系统挂一个待连接请求，手机开机或 App 被系统回收后，BLE 一连接即可拉起 App。前提是允许「蓝牙」权限，且不要在上划多任务里强杀；强杀后需手动打开一次。", bleRows),
+                SettingsSection("绑定车机经典蓝牙（系统蓝牙音频/免提）", footer: "iOS 不开放监听其它设备经典蓝牙连接的接口，这里只能靠系统音频路由变化判断，因此仅在 App 仍驻留时有效；App 已被清掉时不会触发，属系统限制。", classicRows),
                 SettingsSection("杀后台 / 锁屏全自动拉起（系统快捷指令）", footer: "已内置 App Intent「启动极核 CarPlay」及 URL Scheme「zynpgjh://start」。配好 iOS 快捷指令蓝牙自动化后，即使 App 完全被清理，上车连蓝牙也能立即前台启动 CarPlay。", shortcutRows)
             ]
         }

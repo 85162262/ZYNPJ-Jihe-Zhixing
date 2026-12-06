@@ -107,6 +107,10 @@ struct MainTabView: View {
             // 否则会停在“车辆”页，接收端根本没创建，看着就像自动启动没生效。
             if AppAutoStartCoordinator.shared.hasPendingStart, tab != .mirror {
                 tab = .mirror
+            } else if shouldOpenMirrorOnLaunch, tab != .mirror {
+                // 已经连在极核热点上，又被「打开 App / 通知 / 图标」拉起来：
+                // 直接进投屏页，接收端出现后会自动开始投屏。
+                tab = .mirror
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .autoStartRequested)) { _ in
@@ -128,6 +132,13 @@ struct MainTabView: View {
                 withAnimation(Motion.page) { tab = .mirror }
             }
         }
+    }
+
+    /// 打开 App 就自动投屏的前置条件：自动唤醒开着、有绑定设备、且手机已在极核热点同一网段。
+    private var shouldOpenMirrorOnLaunch: Bool {
+        let snap = VehicleBluetoothAutoStartManager.shared.snapshot
+        guard snap.enabled, snap.hasAnyBinding else { return false }
+        return ReceiverConfiguration.localIPv4Address(inSameSubnet24As: LANSimulator.targetAddress) != nil
     }
 
     /// 车辆页顶部是深色主视觉铺到状态栏，图标文字要白色才看得清；

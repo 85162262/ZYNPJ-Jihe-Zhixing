@@ -171,7 +171,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return "v\(shortVersion) (\(buildVersion)) · 构建于 \(buildTime)"
     }
 
-    /// 顶部常驻版本号：只显示 v2.1.13 (19)，一眼能看出当前装的是哪版。
+    /// 顶部常驻版本号：只显示 v2.1.14 (20)，一眼能看出当前装的是哪版。
     private static func shortVersionText() -> String {
         let info = Bundle.main.infoDictionary
         let shortVersion = (info?["CFBundleShortVersionString"] as? String)

@@ -171,7 +171,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return "v\(shortVersion) (\(buildVersion)) · 构建于 \(buildTime)"
     }
 
-    /// 顶部常驻版本号：只显示 v2.1.11 (17)，一眼能看出当前装的是哪版。
+    /// 顶部常驻版本号：只显示 v2.1.13 (19)，一眼能看出当前装的是哪版。
     private static func shortVersionText() -> String {
         let info = Bundle.main.infoDictionary
         let shortVersion = (info?["CFBundleShortVersionString"] as? String)
@@ -182,6 +182,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private var hasAppeared = false
+    private var didAttemptLaunchAutoStart = false
     private var pendingLogRefresh = false
     private var receivedVideo = false
     private var identity: AccessoryIdentity?
@@ -199,9 +200,30 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         super.viewDidAppear(animated)
         guard hasAppeared else {
             hasAppeared = true
+            attemptLaunchAutoStartIfOnBikeNetwork()
             return
         }
         if !running && !waitingForNetwork { updateIdleSummary() }
+    }
+
+    /// 打开 App 就自动投屏：只在手机已经处于极核热点同一 /24 网段时执行。
+    /// 这样快捷指令“打开 App”、点通知、手动点图标都能直接进投屏，
+    /// 而在家里/路上打开 App 不会误触发一串连接失败。
+    private func attemptLaunchAutoStartIfOnBikeNetwork() {
+        guard !didAttemptLaunchAutoStart else { return }
+        didAttemptLaunchAutoStart = true
+        guard !LANSimulator.isActive else { return }
+        let snap = btAutoStartManager.snapshot
+        guard snap.enabled, snap.hasAnyBinding else { return }
+        guard !running, !waitingForNetwork else { return }
+        guard ReceiverConfiguration.localIPv4Address(inSameSubnet24As: zeehoTargetAddress) != nil else {
+            log("打开 App 自动投屏：当前不在极核热点网段，跳过")
+            return
+        }
+        log("打开 App 自动投屏：已在极核热点网段，准备启动 CarPlay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.handleAutoStartTrigger(reason: "打开 App 自动投屏")
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {

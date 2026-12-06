@@ -10,7 +10,10 @@ struct ReceiverConfiguration {
     var port: UInt16 = 7000
     var width = 1024
     var height = 600
-    var maxFPS = 30
+    /// CarPlay 主屏仍按 2.0.0/2.1.8 已验证的 60 FPS 请求；30 FPS 只用于
+    /// App 解码后的极核重编码端。2.1.9 实车在 30 FPS 请求下出现
+    /// 0x4301 连发但 iPhone 不建 7000；0x4301 本身未改，先回退主屏帧率排除变量。
+    var maxFPS = 60
     var zeehoFPS = ZeehoOutput.defaultFPS
     static let zeehoFPSOptions: [Int] = [60, 30, 25]
 

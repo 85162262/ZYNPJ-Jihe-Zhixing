@@ -97,7 +97,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let iconSizeControl = ChoiceMenu(items: ReceiverConfiguration.iconSizes.map { "\($0.title)（\($0.widthMM) mm）" })
     private let appearanceControl = ChoiceMenu(items: ReceiverConfiguration.Appearance.allCases.map(\.title))
     private let ultraModeControl = ChoiceMenu(items: ReceiverConfiguration.UltraDisplayMode.allCases.map(\.title))
-    private let keepScreenAwakeSwitch = UISwitch()
     private var keyMapConfig = ZeehoKeyMapConfig.load()
     private let autoStopControl = ChoiceMenu(items: ReceiverConfiguration.DisconnectAutoStop.allCases.map(\.title))
     private let stopNavigationOnExitSwitch = UISwitch()
@@ -172,7 +171,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return "v\(shortVersion) (\(buildVersion)) · 构建于 \(buildTime)"
     }
 
-    /// 顶部常驻版本号：只显示 v2.1.9 (15)，一眼能看出当前装的是哪版。
+    /// 顶部常驻版本号：只显示 v2.1.10 (16)，一眼能看出当前装的是哪版。
     private static func shortVersionText() -> String {
         let info = Bundle.main.infoDictionary
         let shortVersion = (info?["CFBundleShortVersionString"] as? String)
@@ -1166,7 +1165,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let fps = effectiveZeehoFPS
         config.width = ZeehoOutput.width
         config.height = ZeehoOutput.height
-        config.maxFPS = max(30, fps)
+        // 2.0.0/2.1.8 的实车验证值：CarPlay 主屏 60 FPS 能稳定建 7000；
+        // 2.1.9 在 30 FPS 请求下出现 0x4301 连发但不建连，先回退主屏帧率排除变量。
+        config.maxFPS = 60
         config.zeehoFPS = fps
         config.videoCodec = .h264
         config.widthPhysicalMM = iconWidthMM
@@ -1199,22 +1200,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             ? "；功耗保护已从 \(requestedFPS) FPS 降到 \(fps) FPS"
             : ""
         log("画面计划：\(config.width)×\(config.height) @ \(config.maxFPS) FPS H.264（极核 \(fps) FPS 直通推流）\(powerNote)")
-    }
-
-    /// 默认不强制常亮：CarPlay 投屏时手机可以按系统设置自动锁屏，
-    /// 靠后台静音音频继续保活，屏幕与背光这部分功耗直接省掉。
-    private var keepScreenAwakeWhileMirroring: Bool {
-        UserDefaults.standard.bool(forKey: "keepScreenAwakeWhileMirroring")
-    }
-
-    private func applyIdleTimerPolicy() {
-        UIApplication.shared.isIdleTimerDisabled = running && keepScreenAwakeWhileMirroring
-    }
-
-    @objc private func keepScreenAwakeChanged() {
-        UserDefaults.standard.set(keepScreenAwakeSwitch.isOn, forKey: "keepScreenAwakeWhileMirroring")
-        applyIdleTimerPolicy()
-        reloadVisibleSettings()
     }
 
     @objc private func toggleSettings() { revealSettings() }
@@ -2060,7 +2045,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stopDisconnectWatchdog()
         setEditing(false)
         applyUIState(animated: true)
-        applyIdleTimerPolicy()
+        UIApplication.shared.isIdleTimerDisabled = true
         updateZeehoStatus("正在连接 \(LANSimulator.host):\(LANSimulator.port)…")
 
         // 不建 RTSP 监听、不传 MFi 身份、不启动 sameDevice（iAP2 认证）。
@@ -2193,7 +2178,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startDisconnectWatchdog()
         setEditing(false)
         applyUIState(animated: true)
-        applyIdleTimerPolicy()
+        UIApplication.shared.isIdleTimerDisabled = true
         updateZeehoStatus("正在连接 \(zeehoTargetAddress)…")
 
         if autoTriggered && UIApplication.shared.applicationState != .active {
@@ -2373,7 +2358,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onListening = nil
         sameDevice.stop()
         receiver.stop()
-        applyIdleTimerPolicy()
+        UIApplication.shared.isIdleTimerDisabled = false
         setEditing(true)
         updateIdleSummary()
         log("CarPlay 推流已停止")
@@ -2817,9 +2802,6 @@ extension ReceiverViewController {
             $0.addTarget(self, action: #selector(displaySettingChanged), for: .valueChanged)
         }
 
-        keepScreenAwakeSwitch.isOn = defaults.bool(forKey: "keepScreenAwakeWhileMirroring")
-        keepScreenAwakeSwitch.addTarget(self, action: #selector(keepScreenAwakeChanged), for: .valueChanged)
-
         appearanceControl.selectedSegmentIndex = defaults.integer(forKey: "carPlayAppearance")
         appearanceControl.addTarget(self, action: #selector(appearanceChanged), for: .valueChanged)
 
@@ -2972,9 +2954,8 @@ extension ReceiverViewController {
                         self.audioRouteManager.snapshot.summaryText
                     }) { [unowned self] in self.audioRoutePage() }
                 ]),
-                SettingsSection("仪表画面", footer: editingLockedFooter ?? "默认 30 FPS + 允许自动锁屏，CarPlay 与极核两端编码量减半，手机发热明显低于 60 FPS；需要更跟手可切到 60 FPS，但耗电与发热会上升。锁屏后靠静音音频与蓝牙后台模式保活，请确认系统「锁定时允许 CarPlay」已打开。", [
+                SettingsSection("仪表画面", footer: editingLockedFooter ?? "CarPlay 主屏保持 2.1.8 已验证的 60 FPS；极核重编码默认 30 FPS，App 解码后的合成与二次编码量减半。锁屏后 VideoToolbox 编码会失效（-12903），投屏期间保持屏幕常亮，建议手动调低亮度降温。", [
                     .control("投屏帧率", icon: ("gauge.with.dots.needle.67percent", .systemGreen), frameRateControl),
-                    .control("投屏时屏幕常亮", icon: ("sun.max.fill", .systemOrange), keepScreenAwakeSwitch),
                     .control("CarPlay 图标大小", icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl),
                     .control("CarPlay 外观", icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl)
                 ]),

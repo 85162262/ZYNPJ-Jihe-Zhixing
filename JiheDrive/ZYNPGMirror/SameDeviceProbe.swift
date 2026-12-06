@@ -47,6 +47,10 @@ final class SameDeviceProbe: @unchecked Sendable {
     private var baseDeviceID = ""
     private var activeDeviceID = ""
 
+    /// 重建前等待系统回 0x4304 的挂起点：收到确认提前触发，2 秒没回就按超时兜底。
+    private var stopAckHandler: (() -> Void)?
+    private var teardownToken: UUID?
+
     var onLog: ((String) -> Void)?
     var onFinished: ((String) -> Void)?
     var onStage: ((String) -> Void)?
@@ -63,12 +67,15 @@ final class SameDeviceProbe: @unchecked Sendable {
     func stop() {
         queue.async { [weak self] in
             guard let self else { return }
-            // 会话真的建立过就显式告诉系统「结束 CarPlay」，避免 carplayd 留着上一次的会话不放手。
-            if self.active, self.controlConnected {
+            // 只要链路还活着、且已经走到「请求 CarPlay」这一步，就显式让系统结束会话。
+            // 不能只看 controlConnected：会话可能在 7000 之前就被系统挂住，那种僵尸会话
+            // 正是下一次启动收不到控制连接的元凶。
+            if self.active, self.controlConnected || self.requested {
                 if (try? self.send(IAP2Message(id: 0x4303, parameters: []))) != nil {
                     self.log("已请求系统停止 CarPlay 会话（0x4303）")
                 }
-                CarPlaySessionJournal.sessionWasLive = false
+                // 只有真的连上过才保留标记，留给下一次启动再补一刀。
+                CarPlaySessionJournal.sessionWasLive = self.controlConnected
             }
             self.stopOnQueue()
         }
@@ -137,28 +144,57 @@ final class SameDeviceProbe: @unchecked Sendable {
         } catch { finish("本机传输失败：\(error.localizedDescription)") }
     }
 
-    /// 控制连接迟迟不来：先把旧的 CarPlay 会话停掉，再换一个配件端点标识重来一次。
+    /// 控制连接迟迟不来：先无条件把旧会话停掉，等系统确认释放后换一个配件端点标识重来。
     private func handleControlTimeout(_ run: UUID) {
         guard active, generation == run, expectsLocalControl, !controlConnected else { return }
         guard attemptIndex + 1 < maxAttempts else {
+            CarPlaySessionJournal.sessionWasLive = false
             finish("已自动重建 CarPlay 会话 \(maxAttempts) 次，仍未收到控制连接。可先在系统设置里关掉蓝牙再打开后重试；仍不行再重启 iPhone。")
             return
         }
         attemptIndex += 1
         stage("CarPlay 控制连接超时，正在重建会话（第 \(attemptIndex + 1)/\(maxAttempts) 次）…")
-        if CarPlaySessionJournal.sessionWasLive {
+
+        // 不再依赖本地标记：它只能证明「我们这边连上过」，证明不了 carplayd 有没有留着会话。
+        // 只要 iAP2 链路在，就先发 0x4303，让系统自己把旧会话清掉。
+        var askedStop = false
+        if linked || requested {
             if (try? send(IAP2Message(id: 0x4303, parameters: []))) != nil {
                 log("已请求系统停止上一次 CarPlay 会话（0x4303），等待释放")
+                askedStop = true
             }
-            CarPlaySessionJournal.sessionWasLive = false
+        } else {
+            log("iAP2 链路尚未建立，跳过停止请求，直接重建配件端点")
         }
-        let runAfterTeardown = UUID()
-        generation = runAfterTeardown
-        transport.onData = nil
-        transport.stop()
-        queue.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            guard let self, self.active, self.generation == runAfterTeardown else { return }
+        CarPlaySessionJournal.sessionWasLive = false
+
+        let token = UUID()
+        teardownToken = token
+        generation = token
+
+        let rebuild: () -> Void = { [weak self] in
+            guard let self, self.active, self.teardownToken == token else { return }
+            self.teardownToken = nil
+            self.stopAckHandler = nil
             self.beginAttempt()
+        }
+
+        guard askedStop else {
+            queue.asyncAfter(deadline: .now() + 1.2) { rebuild() }
+            return
+        }
+
+        // 收到 0x4304 说明系统已经放掉旧会话，提前重建；否则最多等 2 秒。
+        stopAckHandler = { [weak self] in
+            guard let self, self.active, self.teardownToken == token else { return }
+            self.stopAckHandler = nil
+            self.log("系统已释放上一次会话，立即重建配件端点")
+            self.queue.asyncAfter(deadline: .now() + 0.3) { rebuild() }
+        }
+        queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self, self.active, self.teardownToken == token else { return }
+            self.log("等待 0x4304 超时，直接重建配件端点")
+            rebuild()
         }
     }
 
@@ -179,6 +215,7 @@ final class SameDeviceProbe: @unchecked Sendable {
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0
         session = 1; lastPayloadSequence = nil; linked = false; authenticated = false; identified = false; requested = false; controlConnected = false
         attemptIndex = 0; activeDeviceID = ""
+        stopAckHandler = nil; teardownToken = nil
     }
 
     private func requestSession(_ configuration: ReceiverConfiguration) throws {
@@ -276,9 +313,17 @@ final class SameDeviceProbe: @unchecked Sendable {
             finish("iOS 拒绝了配件识别（0x1D03）：\(rejected)")
         case 0x4302:
             let detail = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(32).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")
-            finish("iOS 拒绝了 CarPlay 会话请求（0x4302）：\(detail)")
+            if teardownToken != nil {
+                // 重建过程中收到拒绝（例如对 0x4303 的应答），不算致命，继续换端点重试。
+                log("重建期间收到 iOS 拒绝（0x4302）：\(detail)")
+            } else {
+                finish("iOS 拒绝了 CarPlay 会话请求（0x4302）：\(detail)")
+            }
         case 0x4304:
             log("系统已确认 CarPlay 会话停止（0x4304）")
+            let handler = stopAckHandler
+            stopAckHandler = nil
+            handler?()
         case 0x4300:
             guard authenticated, identified else { throw ProtocolError.malformed("认证或识别完成前收到 CarPlay 可用通知") }
             for group in message.parameters {

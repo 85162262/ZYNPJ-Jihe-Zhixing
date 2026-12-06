@@ -10,10 +10,10 @@ struct ReceiverConfiguration {
     var port: UInt16 = 7000
     var width = 1024
     var height = 600
-    /// CarPlay 主屏仍按 2.0.0/2.1.8 已验证的 60 FPS 请求；30 FPS 只用于
-    /// App 解码后的极核重编码端。2.1.9 实车在 30 FPS 请求下出现
-    /// 0x4301 连发但 iPhone 不建 7000；0x4301 本身未改，先回退主屏帧率排除变量。
-    var maxFPS = 60
+    /// CarPlay 主屏按 30 FPS 请求，iPhone 侧采集/编码量直接减半。
+    /// 2.1.9 首次实测无 7000 连接，重启 iPhone 后同一份 30 FPS 代码正常连上，
+    /// 说明那次是 iPhone CarPlay 会话缓存问题，不是 30 FPS 本身不可用。
+    var maxFPS = 30
     var zeehoFPS = ZeehoOutput.defaultFPS
     static let zeehoFPSOptions: [Int] = [60, 30, 25]
 

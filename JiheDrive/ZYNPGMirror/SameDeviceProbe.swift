@@ -87,7 +87,7 @@ final class SameDeviceProbe: @unchecked Sendable {
             }
             queue.asyncAfter(deadline: .now() + 30) { [weak self] in
                 guard let self, self.active, self.generation == run, self.expectsLocalControl, !self.controlConnected else { return }
-                self.finish("未收到 CarPlay 控制连接，请确认已连入极核热点且 Wi-Fi 名称与密码正确。")
+                self.finish("未收到 CarPlay 控制连接，请确认已连入极核热点且 Wi-Fi 名称与密码正确；若上次会话异常或刚换版本，重启 iPhone 后重试。")
             }
         } catch { finish("本机传输失败：\(error.localizedDescription)") }
     }

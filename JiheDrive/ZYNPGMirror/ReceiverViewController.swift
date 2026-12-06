@@ -171,7 +171,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return "v\(shortVersion) (\(buildVersion)) · 构建于 \(buildTime)"
     }
 
-    /// 顶部常驻版本号：只显示 v2.1.10 (16)，一眼能看出当前装的是哪版。
+    /// 顶部常驻版本号：只显示 v2.1.11 (17)，一眼能看出当前装的是哪版。
     private static func shortVersionText() -> String {
         let info = Bundle.main.infoDictionary
         let shortVersion = (info?["CFBundleShortVersionString"] as? String)
@@ -1165,9 +1165,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let fps = effectiveZeehoFPS
         config.width = ZeehoOutput.width
         config.height = ZeehoOutput.height
-        // 2.0.0/2.1.8 的实车验证值：CarPlay 主屏 60 FPS 能稳定建 7000；
-        // 2.1.9 在 30 FPS 请求下出现 0x4301 连发但不建连，先回退主屏帧率排除变量。
-        config.maxFPS = 60
+        // CarPlay 主屏固定 30 FPS：iPhone 采集与编码量减半，是本轮降温的主要来源。
+        // 2.1.9 首次连不上在重启 iPhone 后即恢复，确认与 30 FPS 无关。
+        config.maxFPS = 30
         config.zeehoFPS = fps
         config.videoCodec = .h264
         config.widthPhysicalMM = iconWidthMM
@@ -2954,7 +2954,7 @@ extension ReceiverViewController {
                         self.audioRouteManager.snapshot.summaryText
                     }) { [unowned self] in self.audioRoutePage() }
                 ]),
-                SettingsSection("仪表画面", footer: editingLockedFooter ?? "CarPlay 主屏保持 2.1.8 已验证的 60 FPS；极核重编码默认 30 FPS，App 解码后的合成与二次编码量减半。锁屏后 VideoToolbox 编码会失效（-12903），投屏期间保持屏幕常亮，建议手动调低亮度降温。", [
+                SettingsSection("仪表画面", footer: editingLockedFooter ?? "CarPlay 主屏默认 30 FPS，iPhone 采集与编码量减半；极核重编码同样默认 30 FPS。锁屏会触发 VideoToolbox -12903 导致编码中断，投屏期间保持屏幕常亮，建议手动调低亮度进一步降温。", [
                     .control("投屏帧率", icon: ("gauge.with.dots.needle.67percent", .systemGreen), frameRateControl),
                     .control("CarPlay 图标大小", icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl),
                     .control("CarPlay 外观", icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl)

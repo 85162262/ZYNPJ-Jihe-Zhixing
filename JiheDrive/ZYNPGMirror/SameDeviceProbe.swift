@@ -242,15 +242,26 @@ final class SameDeviceProbe: @unchecked Sendable {
         stopToken = nil; stopAckHandler = nil; teardownToken = nil
     }
 
+    /// CarPlay 媒体端点地址。同机模式下第 1 轮强制走本机回环：
+    /// 这样 CarPlay 的 RTSP/视频链路完全不依赖车机热点，车机断电、骑走丢 Wi-Fi
+    /// 都不会把 iOS 的 CarPlay 会话弄成「僵尸」；回环被系统拒绝时，后续轮次回退到局域网地址。
+    private func sessionAddress(_ configuration: ReceiverConfiguration) -> String {
+        guard expectsLocalControl else { return configuration.address }
+        return attemptIndex == 0 ? "127.0.0.1" : configuration.address
+    }
+
     private func requestSession(_ configuration: ReceiverConfiguration) throws {
+        let address = sessionAddress(configuration)
         let wifi: AccessoryMessages.WiFi? = configuration.skipsWiFiJoin
             ? nil
             : try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password,
                                          channel: configuration.wifiChannel)
-        try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
+        try send(AccessoryMessages.startSession(address: address, port: configuration.port,
             deviceID: activeDeviceID, wifi: wifi))
-        if wifi == nil {
-            log("模拟器模式：会话请求不带 Wi-Fi 组，直接让 iOS 连当前局域网地址 \(configuration.address):\(configuration.port)")
+        if address != configuration.address {
+            log("本轮 CarPlay 媒体走本机回环：\(address):\(configuration.port)（与车机 Wi-Fi 解耦）")
+        } else if wifi == nil {
+            log("模拟器模式：会话请求不带 Wi-Fi 组，直接让 iOS 连当前局域网地址 \(address):\(configuration.port)")
         }
     }
 
@@ -377,9 +388,10 @@ final class SameDeviceProbe: @unchecked Sendable {
             }
         }
         requested = true
+        let address = sessionAddress(configuration)
         stage(expectsLocalControl
-            ? "已请求在 \(configuration.address):\(configuration.port) 启动 CarPlay，会话正在等待 TCP 连接"
-            : "已向 \(configuration.name)（\(configuration.address):\(configuration.port)）请求 CarPlay。请保持此 App 运行并查看 iPad 画面。",
+            ? "已请求在 \(address):\(configuration.port) 启动 CarPlay，会话正在等待 TCP 连接"
+            : "已向 \(configuration.name)（\(address):\(configuration.port)）请求 CarPlay。请保持此 App 运行并查看 iPad 画面。",
             step: .requestingCarPlay)
     }
 }

@@ -661,6 +661,11 @@ final class VehicleBluetoothAutoStartManager: NSObject, CBCentralManagerDelegate
     }
 }
 
+extension Notification.Name {
+    /// 自动唤醒被受理后广播：MainTabView 收到就切到投屏页，让接收端真正被创建出来。
+    static let autoStartRequested = Notification.Name("JiheDrive.autoStartRequested")
+}
+
 /// Bridges early app-launch / Intent / URL triggers into `ReceiverViewController` once the scene UI is ready.
 final class AppAutoStartCoordinator: @unchecked Sendable {
     static let shared = AppAutoStartCoordinator()
@@ -746,8 +751,10 @@ final class AppAutoStartCoordinator: @unchecked Sendable {
 
         switch outcome {
         case .dispatch(let handler):
+            NotificationCenter.default.post(name: .autoStartRequested, object: nil)
             DispatchQueue.main.async { handler(reason) }
         case .queuedNeedsNotification:
+            NotificationCenter.default.post(name: .autoStartRequested, object: nil)
             VehicleBluetoothAutoStartManager.shared.postBackgroundWakeNotification(
                 title: "已检测到车机蓝牙连接",
                 body: "\(reason) · 轻点打开 ZYNPG_JH 启动 CarPlay"
@@ -756,6 +763,9 @@ final class AppAutoStartCoordinator: @unchecked Sendable {
             break
         }
     }
+
+    /// 冷启动时触发器可能早于界面：MainTabView 出现时用这个判断要不要直接切投屏页。
+    var hasPendingStart: Bool { lock.withLock { pendingStartReason != nil } }
 
     /// 处理 zynpgjh://start 与 zynpgjh://stop。
     /// Info.plist 里早就注册了 zynpgjh，但一直没人接这个 URL，快捷指令里的

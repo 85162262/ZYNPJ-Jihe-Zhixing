@@ -101,7 +101,21 @@ struct MainTabView: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .environment(\.activeMainTab, tab)
-        .onAppear(perform: applyStatusBar)
+        .onAppear {
+            applyStatusBar()
+            // 冷启动被自动唤醒拉起时，触发器往往早于本视图；这里补一次切页，
+            // 否则会停在“车辆”页，接收端根本没创建，看着就像自动启动没生效。
+            if AppAutoStartCoordinator.shared.hasPendingStart, tab != .mirror {
+                tab = .mirror
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .autoStartRequested)) { _ in
+            // 投屏页是懒加载的，不切过去就不会创建 ReceiverViewController，
+            // 自动唤醒的 pending start 只能一直排队。
+            if tab != .mirror {
+                withAnimation(Motion.page) { tab = .mirror }
+            }
+        }
         .onChange(of: tab) { _ in
             // 点底栏切页时清掉残留位移，避免和翻页动画叠在一起抖一下
             if !isDragging { dragOffset = 0 }

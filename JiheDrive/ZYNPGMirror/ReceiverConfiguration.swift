@@ -10,9 +10,18 @@ struct ReceiverConfiguration {
     var port: UInt16 = 7000
     var width = 1024
     var height = 600
-    var maxFPS = 60
+    var maxFPS = 30
     var zeehoFPS = ZeehoOutput.defaultFPS
     static let zeehoFPSOptions: [Int] = [60, 30, 25]
+
+    static func zeehoFPSLabel(_ fps: Int) -> String {
+        switch fps {
+        case 60: "60 FPS（流畅·发热高）"
+        case 30: "30 FPS（推荐·均衡）"
+        case 25: "25 FPS（最省电）"
+        default: "\(fps) FPS"
+        }
+    }
     var videoCodec: VideoCodec = .h264
     var wifiChannel: UInt8 = 36
     var audioEnabled = false

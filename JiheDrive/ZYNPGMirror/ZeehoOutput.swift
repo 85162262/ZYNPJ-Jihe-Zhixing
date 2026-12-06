@@ -35,7 +35,9 @@ final class ZeehoOutput {
 
     static let width = 1024
     static let height = 600
-    static let defaultFPS = 60
+    /// 30 FPS 是功耗与流畅度的平衡点：CarPlay 端与极核重编码端都减半，
+    /// iPhone 的编码、解码、CoreImage 合成和 Wi-Fi 发送负载都会明显下降。
+    static let defaultFPS = 30
     static let fps = defaultFPS
 
     static func bitrate(forFPS fps: Int) -> Int {

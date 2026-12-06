@@ -93,10 +93,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var statusTileCards: [UIView] = []
 
     // Settings controls
-    private let frameRateControl = ChoiceMenu(items: ReceiverConfiguration.zeehoFPSOptions.map { "\($0) FPS" })
+    private let frameRateControl = ChoiceMenu(items: ReceiverConfiguration.zeehoFPSOptions.map { ReceiverConfiguration.zeehoFPSLabel($0) })
     private let iconSizeControl = ChoiceMenu(items: ReceiverConfiguration.iconSizes.map { "\($0.title)（\($0.widthMM) mm）" })
     private let appearanceControl = ChoiceMenu(items: ReceiverConfiguration.Appearance.allCases.map(\.title))
     private let ultraModeControl = ChoiceMenu(items: ReceiverConfiguration.UltraDisplayMode.allCases.map(\.title))
+    private let keepScreenAwakeSwitch = UISwitch()
     private var keyMapConfig = ZeehoKeyMapConfig.load()
     private let autoStopControl = ChoiceMenu(items: ReceiverConfiguration.DisconnectAutoStop.allCases.map(\.title))
     private let stopNavigationOnExitSwitch = UISwitch()
@@ -171,7 +172,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return "v\(shortVersion) (\(buildVersion)) · 构建于 \(buildTime)"
     }
 
-    /// 顶部常驻版本号：只显示 v2.1.8 (14)，一眼能看出当前装的是哪版。
+    /// 顶部常驻版本号：只显示 v2.1.9 (15)，一眼能看出当前装的是哪版。
     private static func shortVersionText() -> String {
         let info = Bundle.main.infoDictionary
         let shortVersion = (info?["CFBundleShortVersionString"] as? String)
@@ -1130,6 +1131,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             : ZeehoOutput.defaultFPS
     }
 
+    /// 低电量模式 / 系统热压力下再降一档，避免夏天实车越跑越烫。
+    private var effectiveZeehoFPS: Int {
+        let selected = selectedZeehoFPS
+        switch ProcessInfo.processInfo.thermalState {
+        case .serious, .critical:
+            return min(selected, 25)
+        default:
+            break
+        }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return min(selected, 30)
+        }
+        return selected
+    }
+
     private var selectedUltraMode: ReceiverConfiguration.UltraDisplayMode {
         ReceiverConfiguration.UltraDisplayMode(rawValue: ultraModeControl.selectedSegmentIndex) ?? .overlayBar
     }
@@ -1146,7 +1162,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func configureDisplay(_ config: inout ReceiverConfiguration) {
-        let fps = selectedZeehoFPS
+        let requestedFPS = selectedZeehoFPS
+        let fps = effectiveZeehoFPS
         config.width = ZeehoOutput.width
         config.height = ZeehoOutput.height
         config.maxFPS = max(30, fps)
@@ -1178,7 +1195,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             height: Int(screen.bounds.height * screen.scale),
             rotation: rotation
         )
-        log("画面计划：\(config.width)×\(config.height) @ \(config.maxFPS) FPS H.264（极核 \(fps) FPS 直通推流）")
+        let powerNote = fps < requestedFPS
+            ? "；功耗保护已从 \(requestedFPS) FPS 降到 \(fps) FPS"
+            : ""
+        log("画面计划：\(config.width)×\(config.height) @ \(config.maxFPS) FPS H.264（极核 \(fps) FPS 直通推流）\(powerNote)")
+    }
+
+    /// 默认不强制常亮：CarPlay 投屏时手机可以按系统设置自动锁屏，
+    /// 靠后台静音音频继续保活，屏幕与背光这部分功耗直接省掉。
+    private var keepScreenAwakeWhileMirroring: Bool {
+        UserDefaults.standard.bool(forKey: "keepScreenAwakeWhileMirroring")
+    }
+
+    private func applyIdleTimerPolicy() {
+        UIApplication.shared.isIdleTimerDisabled = running && keepScreenAwakeWhileMirroring
+    }
+
+    @objc private func keepScreenAwakeChanged() {
+        UserDefaults.standard.set(keepScreenAwakeSwitch.isOn, forKey: "keepScreenAwakeWhileMirroring")
+        applyIdleTimerPolicy()
+        reloadVisibleSettings()
     }
 
     @objc private func toggleSettings() { revealSettings() }
@@ -2024,7 +2060,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stopDisconnectWatchdog()
         setEditing(false)
         applyUIState(animated: true)
-        UIApplication.shared.isIdleTimerDisabled = true
+        applyIdleTimerPolicy()
         updateZeehoStatus("正在连接 \(LANSimulator.host):\(LANSimulator.port)…")
 
         // 不建 RTSP 监听、不传 MFi 身份、不启动 sameDevice（iAP2 认证）。
@@ -2157,7 +2193,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startDisconnectWatchdog()
         setEditing(false)
         applyUIState(animated: true)
-        UIApplication.shared.isIdleTimerDisabled = true
+        applyIdleTimerPolicy()
         updateZeehoStatus("正在连接 \(zeehoTargetAddress)…")
 
         if autoTriggered && UIApplication.shared.applicationState != .active {
@@ -2337,7 +2373,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onListening = nil
         sameDevice.stop()
         receiver.stop()
-        UIApplication.shared.isIdleTimerDisabled = false
+        applyIdleTimerPolicy()
         setEditing(true)
         updateIdleSummary()
         log("CarPlay 推流已停止")
@@ -2761,13 +2797,28 @@ extension ReceiverViewController {
     fileprivate func configureSettingsControls() {
         let defaults = UserDefaults.standard
 
+        // 2.1.9 一次性把旧的 60 FPS 默认值降到 30 FPS。迁移只执行一次，
+        // 之后用户仍可在设置里主动切回 60 FPS。
+        let powerMigrationKey = "powerDefaults30_v1"
+        if !defaults.bool(forKey: powerMigrationKey) {
+            if let saved = defaults.object(forKey: "zeehoTargetFPS") as? Int, saved > 30 {
+                defaults.set(30, forKey: "zeehoTargetFPS")
+            }
+            defaults.set(true, forKey: powerMigrationKey)
+        }
+
         let savedFPS = defaults.object(forKey: "zeehoTargetFPS") as? Int ?? ZeehoOutput.defaultFPS
-        frameRateControl.selectedSegmentIndex = ReceiverConfiguration.zeehoFPSOptions.firstIndex(of: savedFPS) ?? 0
+        frameRateControl.selectedSegmentIndex = ReceiverConfiguration.zeehoFPSOptions.firstIndex(of: savedFPS)
+            ?? ReceiverConfiguration.zeehoFPSOptions.firstIndex(of: ZeehoOutput.defaultFPS)
+            ?? 1
         let savedWidth = defaults.object(forKey: "widthPhysicalMM") as? Int ?? CarPlayInfo.defaultWidthPhysicalMM
         iconSizeControl.selectedSegmentIndex = ReceiverConfiguration.iconSizes.firstIndex { $0.widthMM == savedWidth } ?? 1
         [frameRateControl, iconSizeControl].forEach {
             $0.addTarget(self, action: #selector(displaySettingChanged), for: .valueChanged)
         }
+
+        keepScreenAwakeSwitch.isOn = defaults.bool(forKey: "keepScreenAwakeWhileMirroring")
+        keepScreenAwakeSwitch.addTarget(self, action: #selector(keepScreenAwakeChanged), for: .valueChanged)
 
         appearanceControl.selectedSegmentIndex = defaults.integer(forKey: "carPlayAppearance")
         appearanceControl.addTarget(self, action: #selector(appearanceChanged), for: .valueChanged)
@@ -2921,8 +2972,9 @@ extension ReceiverViewController {
                         self.audioRouteManager.snapshot.summaryText
                     }) { [unowned self] in self.audioRoutePage() }
                 ]),
-                SettingsSection("仪表画面", footer: editingLockedFooter ?? "以 1024×600 H.264 默认直连 \(Self.defaultZeehoAddress) 推流并开启把件旋钮控制；锁屏或后台依赖静音音频与蓝牙后台模式自动保活，请确认系统「锁定时允许 CarPlay」已打开。", [
+                SettingsSection("仪表画面", footer: editingLockedFooter ?? "默认 30 FPS + 允许自动锁屏，CarPlay 与极核两端编码量减半，手机发热明显低于 60 FPS；需要更跟手可切到 60 FPS，但耗电与发热会上升。锁屏后靠静音音频与蓝牙后台模式保活，请确认系统「锁定时允许 CarPlay」已打开。", [
                     .control("投屏帧率", icon: ("gauge.with.dots.needle.67percent", .systemGreen), frameRateControl),
+                    .control("投屏时屏幕常亮", icon: ("sun.max.fill", .systemOrange), keepScreenAwakeSwitch),
                     .control("CarPlay 图标大小", icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl),
                     .control("CarPlay 外观", icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl)
                 ]),

@@ -187,7 +187,7 @@ final class SameDeviceProbe: @unchecked Sendable {
             : try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password,
                                          channel: configuration.wifiChannel)
         try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
-            deviceID: configuration.deviceID, wifi: wifi))
+            deviceID: activeDeviceID, wifi: wifi))
         if wifi == nil {
             log("模拟器模式：会话请求不带 Wi-Fi 组，直接让 iOS 连当前局域网地址 \(configuration.address):\(configuration.port)")
         }
@@ -268,7 +268,8 @@ final class SameDeviceProbe: @unchecked Sendable {
             try send(IAP2Message(id: 0xaa03, parameters: [IAP2Parameter(id: 0, value: identity.sign(challenge: challenge))]))
         case 0xaa04: finish("iOS 拒绝了配件认证（0xAA04）")
         case 0xaa05: authenticated = true; stage("iOS 已接受配件认证", step: .authenticated)
-        case 0x1d00: try send(AccessoryMessages.identification(name: configuration.name, deviceID: configuration.deviceID))
+        case 0x1d00: try send(AccessoryMessages.identification(name: configuration.name, deviceID: activeDeviceID,
+            serial: String(format: "SN%06d", attemptIndex + 1)))
         case 0x1d02: identified = true; stage("iOS 已接受配件识别，正在等待 CarPlay 可用通知", step: .identified)
         case 0x1d03:
             let rejected = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(32).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")

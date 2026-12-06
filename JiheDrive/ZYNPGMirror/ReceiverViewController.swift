@@ -2324,7 +2324,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       self.networkRestartCount < 2, UIApplication.shared.applicationState == .active else { continue }
                 self.networkRestartCount += 1
                 self.log("启动期间 Wi-Fi 已切换或恢复，使用当前地址 \(address) 重新连接 CarPlay")
-                self.stop()
+                self.stop(markSessionClean: false)
                 self.restartingAutomatically = true
                 self.toggleReceiver()
                 self.restartingAutomatically = false
@@ -2336,6 +2336,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func stop(preserveFailure: Bool = false,
                       endNavigationIfEnabled: Bool = false,
                       reason: String = "退出 CarPlay",
+                      markSessionClean: Bool = true,
                       onComplete: (() -> Void)? = nil) {
         if endNavigationIfEnabled && running && stopNavigationOnExitSwitch.isOn {
             guard !stoppingGracefully else { return }
@@ -2348,16 +2349,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     return
                 }
                 self.stoppingGracefully = false
-                self.finishStop(preserveFailure: preserveFailure)
+                self.finishStop(preserveFailure: preserveFailure, markSessionClean: markSessionClean)
                 onComplete?()
             }
             return
         }
-        finishStop(preserveFailure: preserveFailure)
+        finishStop(preserveFailure: preserveFailure, markSessionClean: markSessionClean)
         onComplete?()
     }
 
-    private func finishStop(preserveFailure: Bool) {
+    private func finishStop(preserveFailure: Bool, markSessionClean: Bool = true) {
         stoppingGracefully = false
         endAutoStartBackgroundTask()
         stopDisconnectWatchdog()
@@ -2378,7 +2379,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         keepAlive.stop()
         receiver.onListening = nil
-        sameDevice.stop()
+        sameDevice.stop(markClean: markSessionClean)
         receiver.stop()
         UIApplication.shared.isIdleTimerDisabled = false
         setEditing(true)
@@ -2423,7 +2424,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             applyUIState(animated: false)
             if timeout > 0, let since = wifiDisconnectedSince, now - since >= Double(timeout) {
                 log("极核 Wi-Fi / 仪表持续断开已达 \(timeout) 秒，自动关闭 CarPlay 与后台保活")
-                stop(endNavigationIfEnabled: true, reason: "断网自动关闭") { [weak self] in
+                stop(endNavigationIfEnabled: true, reason: "断网自动关闭", markSessionClean: false) { [weak self] in
                     guard let self else { return }
                     self.autoStopBadgeText = "极核 Wi-Fi 断开，已自动关闭 CarPlay"
                     self.applyUIState(animated: true)

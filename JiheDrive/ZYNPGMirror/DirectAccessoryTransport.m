@@ -121,7 +121,7 @@ static NSString *FirstAvailable(id object, NSArray<NSString *> *names, NSUIntege
 
 - (BOOL)startWithIdentifier:(NSString *)identifier transportType:(NSUInteger)transportType error:(NSError **)error {
     [self stop];
-    if (transportType != 2 && transportType != 8) return Failed(error, @"不支持的本机传输类型。");
+    if (transportType != 1 && transportType != 2 && transportType != 8) return Failed(error, @"不支持的本机传输类型。");
 #if TARGET_OS_MACCATALYST || TARGET_OS_SIMULATOR
     return Failed(error, @"This transport test requires a physical iPhone; Catalyst and Simulator are not supported.");
 #else
@@ -159,9 +159,14 @@ static NSString *FirstAvailable(id object, NSArray<NSString *> *names, NSUIntege
                                   [missing componentsJoinedByString:@"/"],
                                   [DirectAccessoryTransport environmentSummary]]);
         }
-        // Try connection type 2, then 1; the Wi-Fi endpoint uses transport type 2.
-        id connection = ((id (*)(id, SEL, NSUInteger, id))objc_msgSend)(self.client, NSSelectorFromString(self.createSelector), 2, identifier);
-        if (!connection) connection = ((id (*)(id, SEL, NSUInteger, id))objc_msgSend)(self.client, NSSelectorFromString(self.createSelector), 1, identifier);
+        // Bluetooth endpoint (type 1) must use a Bluetooth connection; Wi-Fi (type 2) uses Wi-Fi.
+        // Fall back to the other connection type if CoreAccessories rejects the first one.
+        NSUInteger connectionType = (transportType == 1) ? 1 : 2;
+        id connection = ((id (*)(id, SEL, NSUInteger, id))objc_msgSend)(self.client, NSSelectorFromString(self.createSelector), connectionType, identifier);
+        if (!connection) {
+            NSUInteger fallbackType = (connectionType == 2) ? 1 : 2;
+            connection = ((id (*)(id, SEL, NSUInteger, id))objc_msgSend)(self.client, NSSelectorFromString(self.createSelector), fallbackType, identifier);
+        }
         if (![connection isKindOfClass:NSString.class]) {
             [self stop];
             return Failed(error, [NSString stringWithFormat:@"CoreAccessories 拒绝了连接：当前签名多半没有私有传输权限。%@",

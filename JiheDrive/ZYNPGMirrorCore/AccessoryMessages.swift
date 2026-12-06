@@ -37,6 +37,16 @@ public enum AccessoryMessages {
             IAP2Parameter(id: 2, value: Data()), IAP2Parameter(id: 4, value: Data())]))
         return IAP2Message(id: 0x1d01, parameters: fields)
     }
+    /// iPhone 发 0x5702 请求配件热点信息时回复 0x5703。
+    /// 参数顺序按 AirPlay/iAP2 的 Wireless CarPlay 约定：SSID / 密码 / 安全类型 / 信道。
+    public static func wifiConfiguration(_ wifi: WiFi) -> IAP2Message {
+        IAP2Message(id: 0x5703, parameters: [
+            string(1, wifi.ssid), string(2, wifi.password),
+            IAP2Parameter(id: 3, value: Data([wifi.password.isEmpty ? 0 : 2])),
+            IAP2Parameter(id: 4, value: Data([wifi.channel]))
+        ])
+    }
+
     public static func startSession(address: String, port: UInt16, deviceID: String,
                                     publicKeyHex: String, wifi: WiFi? = nil) throws -> IAP2Message {
         // iOS 16 的 0x4301：param 2 是 AirPlay RTSP 端口，param 3 是接收端 deviceID，

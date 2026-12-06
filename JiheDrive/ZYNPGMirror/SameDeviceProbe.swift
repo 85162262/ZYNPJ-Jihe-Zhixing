@@ -69,16 +69,9 @@ final class SameDeviceProbe: @unchecked Sendable {
             }
         }
         do {
-            // iOS 16 的 CarPlay 先认蓝牙配件，再走 Wi-Fi 7000。
-            // 先尝试蓝牙端点（类型 1），失败再回退到原来的 Wi-Fi 端点（类型 2）。
-            do {
-                try transport.start(withIdentifier: configuration.deviceID, transportType: 1)
-                stage("已创建本机配件端点（传输类型 1：蓝牙），正在建立 iAP2", step: .linking)
-            } catch {
-                log("蓝牙端点创建失败，回退 Wi-Fi 端点：\(error.localizedDescription)")
-                try transport.start(withIdentifier: configuration.deviceID, transportType: 2)
-                stage("已创建本机配件端点（传输类型 2：Wi-Fi），正在建立 iAP2", step: .linking)
-            }
+            // Use transport type 2 for a Wi-Fi accessory connection.
+            try transport.start(withIdentifier: configuration.deviceID, transportType: 2)
+            stage("已创建本机配件端点（传输类型 2），正在建立 iAP2", step: .linking)
             try transport.send(IAP2Packet.presence)
             queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
                 guard let self, self.active, self.generation == run else { return }
@@ -110,12 +103,8 @@ final class SameDeviceProbe: @unchecked Sendable {
             ? nil
             : try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password,
                                          channel: configuration.wifiChannel)
-        let publicKeyHex = AirPlayCredentials.shared?.publicKeyHex ?? ""
-        log("CarPlay 0x4301：port=\(configuration.port)，pk=\(publicKeyHex.prefix(8))…，srcvers=280.33.8")
         try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
-            deviceID: configuration.deviceID,
-            publicKeyHex: publicKeyHex,
-            wifi: wifi))
+            deviceID: configuration.deviceID, wifi: wifi))
         if wifi == nil {
             log("模拟器模式：会话请求不带 Wi-Fi 组，直接让 iOS 连当前局域网地址 \(configuration.address):\(configuration.port)")
         }
@@ -201,18 +190,6 @@ final class SameDeviceProbe: @unchecked Sendable {
         case 0x1d03:
             let rejected = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(32).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")
             finish("iOS 拒绝了配件识别（0x1D03）：\(rejected)")
-        case 0x5702:
-            guard !configuration.skipsWiFiJoin else { return }
-            let wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password,
-                                                 channel: configuration.wifiChannel)
-            try send(AccessoryMessages.wifiConfiguration(wifi))
-            log("收到 0x5702，已回复 0x5703 热点配置")
-        case 0x4e0e:
-            let detail = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(64).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")
-            log("收到 0x4E0E 传输标识：\(detail)")
-            if !requested {
-                try requestSession(configuration)
-            }
         case 0x4302:
             let detail = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(32).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")
             finish("iOS 拒绝了 CarPlay 会话请求（0x4302）：\(detail)")

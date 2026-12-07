@@ -400,6 +400,104 @@ enum CommunityTask {
         }
         return firstID(own)
     }
+
+    // MARK: - 单条主动任务（对齐新版 CouiTaskSingleRunner）
+    // 1023 发帖 / 1026 点赞 / 1024 分享；其余任务没有可调用的完成接口，页面不给执行入口。
+
+    /// 广场最新帖：点赞/分享都拿它当目标。
+    static func squarePostId() async -> String? {
+        guard let res = try? await ZeehoClient.shared.get(
+            "\(base)/community/qbTzInfoNewV2",
+            query: ["postModule": "1", "slidingType": "0", "page": "1", "pageSize": "20"]
+        ) else { return nil }
+        let code = ZeehoClient.codeString(res["code"])
+        guard code.isEmpty || code == "10000" else { return nil }
+        for item in articleList(res["data"]) {
+            if let id = idOf(item) { return id }
+        }
+        return nil
+    }
+
+    /// 点赞内容：广场最新帖 → likeFavoriteInfo。
+    static func likeFromSquare() async -> Result {
+        await lock.run {
+            guard let postId = await squarePostId() else {
+                return Result(success: false, summary: "点赞:广场没有可用的帖子")
+            }
+            do {
+                let res = try await ZeehoClient.shared.post(
+                    "\(base)/socialCommu/likeFavoriteInfo",
+                    body: ["postId": postId, "kindFlag": "0"]
+                )
+                let ok = ZeehoClient.codeString(res["code"]) == "10000"
+                return Result(success: ok, summary: ok ? "点赞:OK" : "点赞:\(ZeehoClient.errorText(res) ?? "FAIL")")
+            } catch {
+                return Result(success: false, summary: "点赞:\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 分享内容：广场最新帖 → article/share/{id} + integral/adjustByShare。
+    static func shareFromSquare() async -> Result {
+        await lock.run {
+            guard let postId = await squarePostId() else {
+                return Result(success: false, summary: "分享:广场没有可用的帖子")
+            }
+            do {
+                let res = try await ZeehoClient.shared.put("\(base)/article/share/\(postId)")
+                guard ZeehoClient.codeString(res["code"]) == "10000" else {
+                    return Result(success: false, summary: "分享:\(ZeehoClient.errorText(res) ?? "FAIL")")
+                }
+                _ = try? await ZeehoClient.shared.get("\(mine)/integral/adjustByShare")
+                return Result(success: true, summary: "分享:OK")
+            } catch {
+                return Result(success: false, summary: "分享:\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 每日首次发帖：用设置里的文案发一条，按开关决定发完要不要删。
+    static func publish(content: String, userId: String, deleteAfter: Bool) async -> Result {
+        await lock.run {
+            guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return Result(success: false, summary: "发帖:文案为空")
+            }
+            if isDoneToday(userId: userId) {
+                return Result(success: true, summary: "发帖:今日已完成")
+            }
+            if await postedToday(userId: userId) {
+                return Result(success: true, summary: "发帖:今日已有动态")
+            }
+            do {
+                let create = try await ZeehoClient.shared.post(
+                    "\(base)/commonArticle",
+                    body: [
+                        "postSubInfo": ["topicList": []],
+                        "topicid": "",
+                        "postcontent": content,
+                    ]
+                )
+                let code = ZeehoClient.codeString(create["code"])
+                guard code == "10000" else {
+                    return Result(success: false, summary: "发帖:\(ZeehoClient.errorText(create) ?? code)")
+                }
+                var postId = firstID(create["data"])
+                if postId == nil { postId = await todayPost(userId: userId)?.id }
+                if let postId {
+                    addPending(postId, userId: userId)
+                    if deleteAfter {
+                        try? await Task.sleep(nanoseconds: 800_000_000)
+                        if await deleteArticle(postId) {
+                            removePending(postId, userId: userId)
+                        }
+                    }
+                }
+                return Result(success: true, summary: "发帖:OK")
+            } catch {
+                return Result(success: false, summary: "发帖:\(error.localizedDescription)")
+            }
+        }
+    }
 }
 
 /// 串行执行发帖，避免小组件刷新和页面同步同时 create

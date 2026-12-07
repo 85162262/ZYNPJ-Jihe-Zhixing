@@ -86,8 +86,7 @@ struct SettingsView: View {
             }
         }
         .sheet(isPresented: $showSigninDetail) {
-            SigninDetailSheet()
-                .environmentObject(signin)
+            TasksPageView(nickname: profileStore.profile?.nickName ?? "极核骑手")
         }
         .sheet(isPresented: $showCoffee) {
             DeveloperSupportSheet()

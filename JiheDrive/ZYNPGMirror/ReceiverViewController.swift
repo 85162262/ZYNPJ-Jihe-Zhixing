@@ -2553,6 +2553,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 2.1.22：后台/锁屏期间降到 15 FPS，少抓一半的屏、少一半编码唤醒。
         receiver.setTargetFPS(15)
         receiver.noteAppPhase(.background)
+        // 2.1.24：红果这类 AVPlayer 画面在后台会停止出帧，切到自解码取帧。
+        AppScreenHost.shared.setAppBackground(true)
     }
 
     /// 设备上锁：数据保护密钥被回收，VideoToolbox 会话必然失效，只能重建。
@@ -2562,6 +2564,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         keepAlive.start()
         receiver.setTargetFPS(15)
         receiver.noteAppPhase(.background, hard: true)
+        AppScreenHost.shared.setAppBackground(true)
     }
 
     @objc private func becameActive() {
@@ -2575,6 +2578,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // 回前台立刻把帧率恢复成设定值。
             receiver.setTargetFPS(streamingTargetFPS)
             receiver.noteAppPhase(.active)
+            AppScreenHost.shared.setAppBackground(false)
         }
     }
 

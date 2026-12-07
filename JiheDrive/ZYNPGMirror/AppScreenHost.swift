@@ -96,6 +96,7 @@ final class AppScreenHost {
             guard let self, self.isActive, self.state.page == .player else { return }
             self.saveProgress()
         }
+        player.onLog = { [weak self] message in self?.onLog?(message) }
         AppCoverCache.shared.onLoaded = { [weak self] in
             guard let self, self.isActive else { return }
             self.render()
@@ -246,6 +247,12 @@ final class AppScreenHost {
         WorkBuddyWeb.shared.suspend()
         onActiveChange?(false)
         onLog?("应用市场：已返回仪表")
+    }
+
+    /// 2.1.24：App 进/出后台。红果播放要靠它切到自解码，否则锁屏后
+    /// `AVPlayerItemVideoOutput` 不再出帧，仪表上画面就停在最后一帧。
+    func setAppBackground(_ flag: Bool) {
+        player.setAppBackground(flag)
     }
 
     /// 供推流线程调用，永远返回最近一次合成好的画面。

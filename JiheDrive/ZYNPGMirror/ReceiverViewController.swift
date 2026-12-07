@@ -217,6 +217,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var identity: AccessoryIdentity?
     private var identitySourceLabel = "未载入"
     private var running = false
+    /// 2.1.22：用户设定的推流帧率。锁屏/后台会临时降到 15 FPS，回前台按这个值恢复。
+    private var streamingTargetFPS = ZeehoOutput.defaultFPS
     private var restartingAutomatically = false
     private var lines: [String] = []
 
@@ -2289,6 +2291,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             live.port = port
             self.sameDevice.start(configuration: live, identity: identity)
         }
+        // 记住本轮设定的帧率，锁屏/后台降载后回前台要按它恢复。
+        streamingTargetFPS = config.zeehoFPS
         receiver.start(configuration: config, identity: identity)
         watchStartupAddress(address)
     }
@@ -2545,6 +2549,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroBanner.pause()
         guard running else { return }
         keepAlive.start()
+        // 2.1.22：后台/锁屏期间降到 15 FPS，少抓一半的屏、少一半编码唤醒。
+        receiver.setTargetFPS(15)
         receiver.noteAppPhase(.background)
     }
 
@@ -2553,6 +2559,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroBanner.pause()
         guard running else { return }
         keepAlive.start()
+        receiver.setTargetFPS(15)
         receiver.noteAppPhase(.background, hard: true)
     }
 
@@ -2564,6 +2571,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshNetworkSummary()
         if running {
             keepAlive.start()
+            // 回前台立刻把帧率恢复成设定值。
+            receiver.setTargetFPS(streamingTargetFPS)
             receiver.noteAppPhase(.active)
         }
     }

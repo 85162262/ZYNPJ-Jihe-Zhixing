@@ -184,6 +184,11 @@ final class NativeReceiver {
         zeeho.noteAppPhase(phase, hard: hard)
     }
 
+    /// 2.1.22：运行期改推流帧率，锁屏/后台降到 15 FPS。
+    func setTargetFPS(_ fps: Int) {
+        zeeho.setTargetFPS(fps)
+    }
+
     private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
         let generation = self.generation
         do {

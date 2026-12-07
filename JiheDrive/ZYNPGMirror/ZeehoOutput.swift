@@ -101,6 +101,13 @@ final class ZeehoOutput {
         }
     }
 
+    /// 2.1.22：运行期改帧率，用于锁屏/后台降载。
+    func setTargetFPS(_ fps: Int) {
+        queue.async { [weak self] in
+            self?.session?.setTargetFPS(fps)
+        }
+    }
+
     func start(localAddress: String, targetAddress: String, phone: ZeehoPhoneInfo,
                targetFPS: Int = ZeehoOutput.defaultFPS,
                keyControlEnabled: Bool = true,
@@ -449,7 +456,8 @@ final class ZeehoOutput {
         let localAddress: String
         let targetAddress: String
         let phone: ZeehoPhoneInfo
-        let targetFPS: Int
+        /// 2.1.22：运行期可调。锁屏/后台降到 15 FPS，压低抓屏+编码的 CPU 与唤醒量。
+        var targetFPS: Int
         let keyControlEnabled: Bool
         let translator: ZeehoKeyTranslator
         let onState: (String) -> Void
@@ -843,6 +851,18 @@ final class ZeehoOutput {
                 self.onLog(phase == .background
                     ? "设备数据保护密钥被回收：已重建 VideoToolbox 会话，编码暂时失败时用冻结帧顶住"
                     : "App 回到前台：已重建 VideoToolbox 会话")
+            }
+        }
+
+        /// 2.1.22：运行期改帧率。锁屏/后台降到 15 FPS，抓屏与编码次数直接减半，
+        /// 压低 2.0.0 那种 264 wakeups/s 的 CPU/唤醒压力；回前台再切回用户设定值。
+        func setTargetFPS(_ fps: Int) {
+            queue.async { [weak self] in
+                guard let self, self.active else { return }
+                let clamped = max(15, min(60, fps))
+                guard clamped != self.targetFPS else { return }
+                self.targetFPS = clamped
+                self.onLog("推流帧率切换：\(clamped) FPS（锁屏/后台降载）")
             }
         }
 

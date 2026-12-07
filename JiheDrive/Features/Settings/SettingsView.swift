@@ -27,26 +27,21 @@ struct SettingsView: View {
 
                 accountCard.staggerIn(1)
 
-                SectionHeader("签到")
-                SigninPanel(store: signin, onMore: { showSigninDetail = true })
-                    .padding(.bottom, 8)
-                    .staggerIn(2)
-
                 SectionHeader("车辆")
-                vehicleSection.staggerIn(3)
+                vehicleSection.staggerIn(2)
 
                 SectionHeader("外观")
-                appearanceSection.staggerIn(4)
+                appearanceSection.staggerIn(3)
 
                 SectionHeader("个性化")
-                personalSection.staggerIn(5)
+                personalSection.staggerIn(4)
 
                 SectionHeader("支持")
-                coffeeSection.staggerIn(6)
+                coffeeSection.staggerIn(5)
 
                 logoutButton
                     .padding(.top, 24)
-                    .staggerIn(7)
+                    .staggerIn(6)
             }
             .padding(.horizontal, Theme.page)
             .padding(.top, 8)
@@ -58,10 +53,14 @@ struct SettingsView: View {
             try? await Task.sleep(nanoseconds: 120_000_000)
             guard !Task.isCancelled, activeMainTab == .settings else { return }
             async let sign: Void = signin.refresh()
-            async let profile: Void = profileStore.refresh()
+            async let profile: Void = profileStore.refresh(vin: model.selectedVehicle?.vin)
             _ = await (sign, profile)
             signin.startAutoSigninLoop()
             await signin.autoSigninIfNeeded()
+        }
+        .onChange(of: model.selectedVehicle?.vin) { _ in
+            guard activeMainTab == .settings else { return }
+            Task { await profileStore.refresh(vin: model.selectedVehicle?.vin) }
         }
         .onChange(of: scenePhase) { phase in
             guard phase == .active, activeMainTab == .settings else { return }
@@ -145,98 +144,15 @@ struct SettingsView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    // MARK: - 账号
+    // MARK: - 账号（用户属性卡）
 
     private var accountCard: some View {
-        let profile = profileStore.profile
-        return AppleCard {
-            VStack(spacing: 14) {
-                HStack(spacing: 12) {
-                    avatarView(profile)
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(profile?.nickName.isEmpty == false ? profile!.nickName : "极核骑手")
-                            .font(Theme.headline)
-                            .foregroundStyle(Theme.label)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(profileSubtitle(profile))
-                            .font(Theme.footnote)
-                            .foregroundStyle(Theme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 0)
-
-                    StatusPill(text: "已登录", color: Theme.green)
-                }
-
-                HairLine()
-
-                HStack(spacing: 0) {
-                    accountStat(title: "积分", value: profile.map { "\($0.score)" } ?? "--", unit: nil)
-                    accountDivider
-                    accountStat(title: "帖子", value: profile.map { "\($0.postsNum)" } ?? "--", unit: nil)
-                    accountDivider
-                    accountStat(title: "粉丝", value: profile.map { "\($0.fansNum)" } ?? "--", unit: nil)
-                    accountDivider
-                    accountStat(title: "获赞", value: profile.map { "\($0.likeTimes)" } ?? "--", unit: nil)
-                }
-            }
-        }
-    }
-
-    private func avatarView(_ profile: UserProfileStore.Profile?) -> some View {
-        ZStack {
-            Circle()
-                .fill(Theme.brand.opacity(0.12))
-            if let url = profile?.avatarURL {
-                CachedRemoteImage(url: url, contentMode: .fill)
-                    .clipShape(Circle())
-            } else {
-                Image(systemName: "person.fill")
-                    .font(.system(size: 22, weight: .medium))
-                    .foregroundStyle(Theme.brand)
-            }
-        }
-        .frame(width: 52, height: 52)
-        .clipShape(Circle())
-    }
-
-    private func profileSubtitle(_ profile: UserProfileStore.Profile?) -> String {
-        if let profile {
-            if !profile.signature.isEmpty { return profile.signature }
-            if !profile.userShowId.isEmpty { return "ID \(profile.userShowId)" }
-            if !profile.userId.isEmpty { return "UID \(profile.userId)" }
-        }
-        return ZeehoClient.shared.userId.map { "UID \($0)" } ?? "未获取到 UID"
-    }
-
-    private func accountStat(title: String, value: String, unit: String?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(Theme.caption)
-                .foregroundStyle(Theme.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(Theme.label)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                if let unit {
-                    Text(unit)
-                        .font(Theme.caption)
-                        .foregroundStyle(Theme.secondary)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var accountDivider: some View {
-        Rectangle()
-            .fill(Theme.separator)
-            .frame(width: 0.5, height: 28)
-            .padding(.horizontal, 10)
+        ProfileUserCardView(
+            profile: profileStore.profile,
+            signinDays: signin.streakDays > 0 ? signin.streakDays : nil,
+            onTasks: { showSigninDetail = true },
+            onSignin: { showSigninDetail = true }
+        )
     }
 
     // MARK: - 车辆

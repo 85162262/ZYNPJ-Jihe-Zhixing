@@ -15,14 +15,19 @@ struct ReceiverConfiguration {
     /// 说明那次是 iPhone CarPlay 会话缓存问题，不是 30 FPS 本身不可用。
     var maxFPS = 30
     var zeehoFPS = ZeehoOutput.defaultFPS
-    static let zeehoFPSOptions: [Int] = [60, 30, 25]
+    /// 2.1.23：60 FPS 下实测会压垮 1024×600 的抓屏→编码→仪表链路：
+    /// 锁屏/后台时链路一抖，仪表就收不到有效帧并关掉 10922 会话；
+    /// 2.1.22 实车还出过一份 60 FPS 下的堆损坏 SIGABRT（malloc tiny freelist 被写坏）。
+    /// 25/30 FPS 同样场景稳定，所以把 60 FPS 从选项里移除，并把上限钳到 30。
+    static let zeehoFPSMax = 30
+    static let zeehoFPSOptions: [Int] = [30, 25, 20]
 
     static func zeehoFPSLabel(_ fps: Int) -> String {
         switch fps {
-        case 60: "60 FPS（流畅·发热高）"
         case 30: "30 FPS（推荐·均衡）"
-        case 25: "25 FPS（最省电）"
-        default: "\(fps) FPS"
+        case 25: "25 FPS（稳·省电）"
+        case 20: "20 FPS（最省电）"
+        default: "\(min(fps, zeehoFPSMax)) FPS"
         }
     }
     var videoCodec: VideoCodec = .h264

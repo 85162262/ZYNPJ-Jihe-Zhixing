@@ -512,7 +512,7 @@ final class ZeehoOutput {
             self.localAddress = localAddress
             self.targetAddress = targetAddress
             self.phone = phone
-            self.targetFPS = max(15, min(60, targetFPS))
+            self.targetFPS = max(15, min(ReceiverConfiguration.zeehoFPSMax, targetFPS))
             self.keyControlEnabled = keyControlEnabled
             self.ultraMode = ultraMode
             self.telemetryProvider = telemetryProvider
@@ -859,7 +859,7 @@ final class ZeehoOutput {
         func setTargetFPS(_ fps: Int) {
             queue.async { [weak self] in
                 guard let self, self.active else { return }
-                let clamped = max(15, min(60, fps))
+                let clamped = max(15, min(ReceiverConfiguration.zeehoFPSMax, fps))
                 guard clamped != self.targetFPS else { return }
                 self.targetFPS = clamped
                 self.onLog("推流帧率切换：\(clamped) FPS（锁屏/后台降载）")

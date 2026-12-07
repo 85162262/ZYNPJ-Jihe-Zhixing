@@ -1191,8 +1191,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     /// 低电量模式 / 系统热压力下再降一档，避免夏天实车越跑越烫。
+    /// 2.1.23 起再加一道硬钳：任何来源（旧设置、脚本、调试入口）都不允许超过 30 FPS。
     private var effectiveZeehoFPS: Int {
-        let selected = selectedZeehoFPS
+        let selected = min(selectedZeehoFPS, ReceiverConfiguration.zeehoFPSMax)
         switch ProcessInfo.processInfo.thermalState {
         case .serious, .critical:
             return min(selected, 25)
@@ -2906,7 +2907,12 @@ extension ReceiverViewController {
         let savedFPS = defaults.object(forKey: "zeehoTargetFPS") as? Int ?? ZeehoOutput.defaultFPS
         frameRateControl.selectedSegmentIndex = ReceiverConfiguration.zeehoFPSOptions.firstIndex(of: savedFPS)
             ?? ReceiverConfiguration.zeehoFPSOptions.firstIndex(of: ZeehoOutput.defaultFPS)
-            ?? 1
+            ?? 0
+        // 2.1.23：选项里已经删掉 60 FPS，把旧设置（60）就地落回 30，避免下次启动
+        // 又从别的地方读到 60 再压垮链路。
+        if !ReceiverConfiguration.zeehoFPSOptions.contains(savedFPS) {
+            defaults.set(selectedZeehoFPS, forKey: "zeehoTargetFPS")
+        }
         let savedWidth = defaults.object(forKey: "widthPhysicalMM") as? Int ?? CarPlayInfo.defaultWidthPhysicalMM
         iconSizeControl.selectedSegmentIndex = ReceiverConfiguration.iconSizes.firstIndex { $0.widthMM == savedWidth } ?? 1
         [frameRateControl, iconSizeControl].forEach {
@@ -3065,7 +3071,7 @@ extension ReceiverViewController {
                         self.audioRouteManager.snapshot.summaryText
                     }) { [unowned self] in self.audioRoutePage() }
                 ]),
-                SettingsSection("仪表画面", footer: editingLockedFooter ?? "CarPlay 主屏默认 30 FPS，iPhone 采集与编码量减半；极核重编码同样默认 30 FPS。2.1.21 起锁屏/切后台不再提前拆 VideoToolbox 会话（2.0.0 的路径），只在设备上锁回收数据保护密钥时才重建，真撞到 -12903 用上一关键帧顶住。", [
+                SettingsSection("仪表画面", footer: editingLockedFooter ?? "帧率上限 30 FPS：2.1.22 实车证明 60 FPS 会压垮 1024×600 的抓屏→编码→仪表链路（锁屏时仪表收不到有效帧直接关 10922 会话，还会触发 VideoToolbox 堆损坏崩溃），25/30 FPS 同场景稳定。2.1.21 起锁屏/切后台不再提前拆 VideoToolbox 会话（2.0.0 的路径），只在设备上锁回收数据保护密钥时才重建，真撞到 -12903 用上一关键帧顶住；锁屏/后台自动降到 15 FPS。", [
                     .control("投屏帧率", icon: ("gauge.with.dots.needle.67percent", .systemGreen), frameRateControl),
                     .control("CarPlay 图标大小", icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl),
                     .control("CarPlay 外观", icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl)

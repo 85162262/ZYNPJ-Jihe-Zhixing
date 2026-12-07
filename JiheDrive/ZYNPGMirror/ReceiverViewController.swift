@@ -1225,6 +1225,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             ? "；功耗保护已从 \(requestedFPS) FPS 降到 \(fps) FPS"
             : ""
         log("画面计划：\(config.width)×\(config.height) @ \(config.maxFPS) FPS H.264（极核 \(fps) FPS 直通推流）\(powerNote)")
+        let lowPowerKeepAlive = UserDefaults.standard.object(forKey: "carPlayKeepAliveLowPower") as? Bool ?? true
+        log("低功耗保活 keepAliveLowPower：\(lowPowerKeepAlive ? "开启" : "关闭")（锁屏后 iPhone 是否维持 CarPlay 会话）")
     }
 
     @objc private func toggleSettings() { revealSettings() }
@@ -2488,12 +2490,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.noteAppPhase(.background)
     }
 
-    /// 设备上锁：iOS 会回收 VideoToolbox 会话，先让推流引擎重建，避免第一帧就撞 -12903。
+    /// 设备上锁：数据保护密钥被回收，VideoToolbox 会话必然失效，只能重建。
     @objc private func deviceProtectedDataGone() {
         heroBanner.pause()
         guard running else { return }
         keepAlive.start()
-        receiver.noteAppPhase(.background)
+        receiver.noteAppPhase(.background, hard: true)
     }
 
     @objc private func becameActive() {
@@ -2996,7 +2998,7 @@ extension ReceiverViewController {
                         self.audioRouteManager.snapshot.summaryText
                     }) { [unowned self] in self.audioRoutePage() }
                 ]),
-                SettingsSection("仪表画面", footer: editingLockedFooter ?? "CarPlay 主屏默认 30 FPS，iPhone 采集与编码量减半；极核重编码同样默认 30 FPS。锁屏或切后台会触发 VideoToolbox -12903，2.1.20 起遇到这种情况会用上一关键帧冻结画面把推流顶住，不再退出投屏；解锁后自动回到实时画面。", [
+                SettingsSection("仪表画面", footer: editingLockedFooter ?? "CarPlay 主屏默认 30 FPS，iPhone 采集与编码量减半；极核重编码同样默认 30 FPS。2.1.21 起锁屏/切后台不再提前拆 VideoToolbox 会话（2.0.0 的路径），只在设备上锁回收数据保护密钥时才重建，真撞到 -12903 用上一关键帧顶住。", [
                     .control("投屏帧率", icon: ("gauge.with.dots.needle.67percent", .systemGreen), frameRateControl),
                     .control("CarPlay 图标大小", icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl),
                     .control("CarPlay 外观", icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl)

@@ -91,13 +91,13 @@ final class ZeehoOutput {
     /// 前后台 / 锁屏状态。
     /// iOS 在 App 退到后台或锁屏时会回收进程持有的 VideoToolbox 会话，
     /// 之后第一次 encode 必然返回 -12903（kVTInvalidSessionErr）。
-    /// 提前把会话拆掉重建，回来时就不会再撞这个错误。
+    /// 2.1.21 起只在数据保护密钥被回收（hard）时强制重建，普通后台/锁屏走 2.0.0 的软路径。
     enum AppPhase { case active, background }
 
-    func noteAppPhase(_ phase: AppPhase) {
+    func noteAppPhase(_ phase: AppPhase, hard: Bool = false) {
         // session 只在本对象自己的队列上变更，先切过去再转发，避免跨队列读。
         queue.async { [weak self] in
-            self?.session?.noteAppPhase(phase)
+            self?.session?.noteAppPhase(phase, hard: hard)
         }
     }
 
@@ -475,6 +475,7 @@ final class ZeehoOutput {
         // 编码失败期间靠重发它把推流顶住，仪表就不会因为「没帧」关掉会话。
         private var lastKeyframeData: Data?
         private var frozenSince: Double = -.infinity
+        private var frozenWarned = false
         private var lastPhaseReset = -Double.infinity
         private var lastPhase: ZeehoOutput.AppPhase?
         /// 上一帧是不是被 VideoToolbox 主动丢掉的（限码率时的正常行为，不是故障）。
@@ -731,10 +732,12 @@ final class ZeehoOutput {
                                 if let cached = lastKeyframeData {
                                     if frozenSince == -.infinity {
                                         frozenSince = nowFrozen
+                                        frozenWarned = false
                                         onLog("编码器暂不可用（锁屏/后台），改用冻结帧维持推流，画面停在上一帧")
-                                    } else if nowFrozen - frozenSince > 20 {
-                                        frozenSince = -.infinity
-                                        throw ZYNPGZeehoError.timeout("等待 H.264 编码画面")
+                                    } else if nowFrozen - frozenSince > 20, !frozenWarned {
+                                        // 2.1.21：宁可一直冻着，也不主动掐会话——掐了在仪表上就是「投屏断开」。
+                                        frozenWarned = true
+                                        onLog("冻结帧已维持 20 秒，继续顶住；解锁/回前台后自动回到实时画面")
                                     }
                                     try current.sendH264(cached)
                                     first = false
@@ -766,6 +769,7 @@ final class ZeehoOutput {
                             }
                             if frozenSince != -.infinity {
                                 frozenSince = -.infinity
+                                frozenWarned = false
                                 onLog("编码器已恢复，画面回到实时")
                             }
                             if result.isKeyframe { lastKeyframeData = result.data }
@@ -786,6 +790,7 @@ final class ZeehoOutput {
                             let frozenNote = frozenSince != -.infinity ? "（此前推流一直靠冻结帧维持）" : ""
                             onLog("极核输出失败（第 \(failures) 次）：\(error.localizedDescription)\(frozenNote)")
                             frozenSince = -.infinity
+                            frozenWarned = false
                         }
                         report("极核连接失败：\(error.localizedDescription)（第 \(failures) 次重试中）")
                         reportPhase(.retrying)
@@ -811,9 +816,12 @@ final class ZeehoOutput {
 
         private var active: Bool { lock.withLock { !cancelled } }
 
-        /// 锁屏 / 切后台 / 回前台：iOS 会回收本进程持有的 VideoToolbox 会话。
-        /// 主动拆掉重建，让下一帧在干净状态下重新创建，而不是撞 -12903 再手忙脚乱地恢复。
-        func noteAppPhase(_ phase: ZeehoOutput.AppPhase) {
+        /// 锁屏 / 切后台 / 回前台。
+        /// 2.0.0 的实测行为是：锁屏后只出现一次 -12903，然后自己恢复、一直不断流。
+        /// 2.1.20 的做法是提前把 VideoToolbox 会话拆掉重建，结果锁屏期间重建出来的会话一直
+        /// 不可用，解码端反复 -12903，仪表上看就是断了。这里回到 2.0.0 的路径：
+        /// 后台/锁屏默认不动现有会话（soft），只有设备数据保护密钥被回收（hard）才必须重建。
+        func noteAppPhase(_ phase: ZeehoOutput.AppPhase, hard: Bool = false) {
             queue.async { [weak self] in
                 guard let self, self.active else { return }
                 let now = ProcessInfo.processInfo.systemUptime
@@ -821,13 +829,19 @@ final class ZeehoOutput {
                 guard self.lastPhase != phase, now - self.lastPhaseReset >= 2.0 else { return }
                 self.lastPhase = phase
                 self.lastPhaseReset = now
+                guard hard else {
+                    self.onLog(phase == .background
+                        ? "App 已退到后台/锁屏：保留现有 VideoToolbox 会话（2.0.0 同款路径），编码失败再重建"
+                        : "App 回到前台：VideoToolbox 会话保持不动")
+                    return
+                }
                 self.encoder?.invalidate()
                 self.encoder = nil
                 self.lastKeyframe = -.infinity
                 self.mainSlot.rebuildDecoder()
                 self.altSlot.rebuildDecoder()
                 self.onLog(phase == .background
-                    ? "App 已退到后台/锁屏：已提前重建 VideoToolbox 会话，编码暂时失败时用冻结帧顶住"
+                    ? "设备数据保护密钥被回收：已重建 VideoToolbox 会话，编码暂时失败时用冻结帧顶住"
                     : "App 回到前台：已重建 VideoToolbox 会话")
             }
         }

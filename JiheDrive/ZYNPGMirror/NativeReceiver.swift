@@ -179,9 +179,9 @@ final class NativeReceiver {
         log("无本机渲染模式：请求 \(configuration.width)×\(configuration.height) @ \(configuration.maxFPS) FPS \(configuration.videoCodec.displayName)（极核 \(configuration.zeehoFPS) FPS）；音频走 iPhone/蓝牙")
     }
 
-    /// 锁屏 / 前后台切换：通知推流引擎提前重建 VideoToolbox 会话。
-    func noteAppPhase(_ phase: ZeehoOutput.AppPhase) {
-        zeeho.noteAppPhase(phase)
+    /// 锁屏 / 前后台切换：通知推流引擎。hard=true 才会拆掉 VideoToolbox 会话重建。
+    func noteAppPhase(_ phase: ZeehoOutput.AppPhase, hard: Bool = false) {
+        zeeho.noteAppPhase(phase, hard: hard)
     }
 
     private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
@@ -224,7 +224,13 @@ final class NativeReceiver {
                         self.log("收到控制连接")
                         DispatchQueue.main.async { [weak self] in self?.onControlConnected?() }
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
-                    case .failed, .cancelled:
+                    case .failed(let error):
+                        self.log("CarPlay 控制连接异常断开：\(error.debugDescription)（\(state.media != nil ? "会话进行中" : "会话尚未建立")）")
+                        state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id)
+                    case .cancelled:
+                        // iOS 侧主动收掉 7000 控制连接时只给 .cancelled，没有原因码。
+                        // 锁屏后出现这条，基本就是系统把 CarPlay 会话结束了。
+                        self.log("CarPlay 控制连接已关闭（\(state.media != nil ? "iOS 主动结束会话，常见于锁屏/息屏" : "会话未建立")）")
                         state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id)
                     default: break
                     }
@@ -747,6 +753,7 @@ final class NativeReceiver {
             if let teardownSummary = Self.summarizePlistDict(request.body) {
                 log("TEARDOWN 内容：\(teardownSummary)")
             }
+            log("收到 TEARDOWN：iOS 正在主动结束 CarPlay 视频流")
             if try state.media?.teardown(request.body) == true { state.media = nil }
             return RTSPResponse()
         default:

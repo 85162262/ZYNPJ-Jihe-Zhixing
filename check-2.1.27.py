@@ -1,28 +1,47 @@
 #!/usr/bin/env python3
-"""2.1.27 回归校验：在 IPA 的可执行文件里按「符号名」核对 CarPlay 会话恢复改造是否真的编进去了。
+"""2.1.27 回归校验：在 IPA 的可执行文件里核对 CarPlay 会话恢复改造是否真的编进去了。
 
-短中文串（≤4 字）会被 Swift 编译器内联掉，查不到是正常的；这里统一查符号名 / 选择器名。
+Release 构建会把这几个 private static 小函数（markStopAcked / rotatedDeviceID 等）内联掉，
+符号表里查不到，所以这里查三类别名：
+  1) 会留在符号表里的类型 / 方法名；
+  2) 只出现在新代码里的长中文串（≥5 字，不会被内联优化掉）；
+  3) 新的 UserDefaults 键前缀。
 
-用法: python3 check.py <ipa 路径|解压后的 .app 目录>
+用法: python3 check-2.1.27.py <ipa 路径|解压后的 .app 目录>
 """
 import plistlib
-import subprocess
 import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
-EXPECT_AT_LEAST = {
+EXPECT_SYMBOLS = {
     "CarPlayRecoveryLedger": 6,
-    "markStopAcked": 3,
-    "markStopUnacked": 3,
     "diagnosticProvider": 2,
     "listenerSnapshot": 1,
-    "rotatedDeviceID": 3,
-    "rotatedName": 2,
-    # 旧版单布尔键只在台账迁移分支里出现一次，不能要求为 0
-    "carPlaySessionWasLive": 1,
+    "handleControlTimeout": 1,
+    "diagnosticText": 1,
+    "controlStageText": 1,
+    "deviceSeed": 1,
+    "softStop": 1,
+    "stopUnacked": 1,
 }
+
+EXPECT_TEXT = [
+    "上次 CarPlay 会话没有收干净",
+    "系统确认会话结束（0x4304）",
+    "0x4303 已发出但未收到 0x4304",
+    "台账保留异常标记",
+    "CarPlay 控制连接超时诊断",
+    "控制连接超时（iAP2 链路未建立）",
+    "本轮 CarPlay 媒体走本机回环",
+    "个配件身份重建",
+    "轮，下次启动会自动接着恢复",
+    "第一轮没等到 0x4304，补发一次 0x4303",
+    "carplay.recovery.",
+    # 旧版单布尔键只允许出现在台账迁移分支里
+    "carPlaySessionWasLive",
+]
 
 
 def find_app(path: Path) -> Path:
@@ -53,8 +72,7 @@ def main() -> int:
     app = find_app(Path(sys.argv[1]))
     blob = binary_of(app).read_bytes()
 
-    info = app / "Info.plist"
-    with info.open("rb") as fh:
+    with (app / "Info.plist").open("rb") as fh:
         plist = plistlib.load(fh)
     version = plist.get("CFBundleShortVersionString")
     build = plist.get("CFBundleVersion")
@@ -65,12 +83,17 @@ def main() -> int:
         print(f"FAIL 期望 2.1.27 / 34，实际 {version} / {build}")
         ok = False
 
-    for symbol, least in EXPECT_AT_LEAST.items():
+    for symbol, least in EXPECT_SYMBOLS.items():
         count = blob.count(symbol.encode())
-        verdict = "PASS" if count >= least else "FAIL"
         if count < least:
             ok = False
-        print(f"{verdict} {symbol}: {count} (期望 ≥ {least})")
+        print(f"{'PASS' if count >= least else 'FAIL'} {symbol}: {count} (期望 ≥ {least})")
+
+    for text in EXPECT_TEXT:
+        count = blob.count(text.encode())
+        if count < 1:
+            ok = False
+        print(f"{'PASS' if count else 'FAIL'} 文案「{text}」: {count}")
 
     print("RESULT", "PASS" if ok else "FAIL")
     return 0 if ok else 1

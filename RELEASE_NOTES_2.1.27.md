@@ -1,5 +1,8 @@
 # ZYNPJ 极核智行 2.1.27（build 34）— CarPlay iAP2 会话恢复重做
 
+构建：CI run `47880301284`（`build-zyjpj.yml` @ `perf/2.1.9-power`，commit `2d2c413`），
+IPA 16,771,289 B，SHA-256 `5B6D88DE69F8655CE4CF164B6C6DA483A795CC34C6460E1FF3A26F22183DC8CD`。
+
 按《你上传的方案》第 1~4 节改造 `JiheDrive/ZYNPGMirror/SameDeviceProbe.swift`：
 不再把「CarPlay 连不上」当成 VideoToolbox 问题处理，先把 iAP2 / CarPlay 会话的**跨启动恢复链路**修好。
 VideoToolbox 的 `-12903` 本轮不动，等这份恢复逻辑实车验证通过后单独处理。
@@ -82,15 +85,17 @@ CarPlay 控制连接超时诊断（第 2/4 轮 · 身份 #2）：阶段=已请�
 python3 check-2.1.27.py ZYNPJ-Jihe-v2-unsigned.ipa
 ```
 
-应当出现（符号级，别用短中文串）：
+本包实测 **RESULT PASS**（22 项）。注意 release 构建会把 `markStopAcked / markStopUnacked /
+rotatedDeviceID / rotatedName / markHealthy` 这类 private static 小函数内联掉，符号表里是 0，
+所以校验口径改成「符号 + 新代码独有的长中文串」：
 
-- `CarPlayRecoveryLedger` ≥ 6
-- `markStopAcked` ≥ 3
-- `markStopUnacked` ≥ 3
-- `diagnosticProvider` ≥ 2
-- `listenerSnapshot` ≥ 1
-- `rotatedDeviceID` ≥ 3
-- `carPlaySessionWasLive` ≥ 1（只允许出现在台账迁移分支里）
+- 符号：`CarPlayRecoveryLedger` 22、`diagnosticProvider` 3、`listenerSnapshot` 2、
+  `handleControlTimeout` 3、`diagnosticText` 1、`controlStageText` 1、`deviceSeed` 2、`softStop` 2、`stopUnacked` 2
+- 文案：`上次 CarPlay 会话没有收干净`、`系统确认会话结束（0x4304）`、
+  `0x4303 已发出但未收到 0x4304`、`台账保留异常标记`、`CarPlay 控制连接超时诊断`、
+  `控制连接超时（iAP2 链路未建立）`、`本轮 CarPlay 媒体走本机回环`、`个配件身份重建`、
+  `轮，下次启动会自动接着恢复`、`第一轮没等到 0x4304，补发一次 0x4303` 各 1
+- `carplay.recovery.` 8、`carPlaySessionWasLive` 1（迁移分支）
 
 实车：拔车电/杀 App → 重新上车，日志应出现「上次会话未收尾…首个身份 #1」并最终出现「控制连接已建立…台账已归零」。
 

@@ -5,6 +5,35 @@ import Network
 import NetworkExtension
 import UIKit
 
+/// 崩溃面包屑：只在一轮投屏真跑起来时才写标记，正常收尾就清掉。
+/// 下次启动还能看到标记，说明上一轮是被崩溃或系统强杀带走的，
+/// 这样日志里能直接分辨「崩溃重启」和「用户自己退出」，不用等 .ips 报告。
+enum RunBreadcrumb {
+    private static let activeKey = "zynpj.run.sessionActiveAt"
+
+    static func markSessionActive() {
+        UserDefaults.standard.set(Date(), forKey: activeKey)
+    }
+
+    static func markSessionFinished() {
+        UserDefaults.standard.removeObject(forKey: activeKey)
+    }
+
+    /// 取走上一轮留下的标记（取走即清除，避免反复触发）。
+    static func takePendingCrash() -> Date? {
+        let defaults = UserDefaults.standard
+        guard let date = defaults.object(forKey: activeKey) as? Date else { return nil }
+        defaults.removeObject(forKey: activeKey)
+        return date
+    }
+
+    static func timeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter.string(from: date)
+    }
+}
+
 final class ReceiverViewController: UIViewController, CLLocationManagerDelegate {
     private static let defaultZeehoAddress = LANSimulator.defaultZeehoAddress
 
@@ -285,6 +314,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         setStatus("初始化…", badge: "载入证书与配置", tint: .systemOrange, symbol: "hourglass", pulsing: true)
         startButton.isEnabled = false
         loadInitialStateAsync(initialSSID: ssidField.text ?? "")
+        scheduleCrashResumeIfNeeded()
 
         #if targetEnvironment(simulator)
         log("模拟器无法验证 CoreAccessories 真机能力")
@@ -306,7 +336,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stopDisconnectWatchdog()
         heroBanner.stop()
         audioRouteManager.stopMonitoring()
-        wifiPathMonitor.cancel()
+        // 2.1.22：这里原本会 cancel 路径监控。iOS 16.7.2 的 Network.framework 在
+        // 「更新回调执行途中 cancel」会把自己已经释放的对象再 release 一次
+        // （nw_path_necp_update_evaluator → objc_release，SIGSEGV at 0x2）。
+        // 路径监控改成进程级常驻、只 start 一次、永不 cancel，绕开这个触发点。
         networkStartupTask?.cancel()
         AppDebugLog.shared.onChange = nil
     }
@@ -1988,6 +2021,28 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startSession(autoTriggered: true, triggerReason: reason)
     }
 
+    /// 2.1.22：上一轮进程没正常收尾（崩溃或被系统杀掉）时，启动后 4 秒自动把投屏拉回来，
+    /// 不再干等用户手动点开始。超过 10 分钟的旧崩溃不补，避免隔天开 App 自己乱动。
+    private func scheduleCrashResumeIfNeeded() {
+        guard let crashAt = RunBreadcrumb.takePendingCrash() else { return }
+        let ago = Date().timeIntervalSince(crashAt)
+        log("上次进程没有正常收尾（崩溃或被系统杀掉）：最后记录 \(RunBreadcrumb.timeText(crashAt))，距今 \(Int(ago)) 秒")
+        guard ago <= 600 else {
+            log("上一轮崩溃已超过 10 分钟，本次不自动恢复投屏")
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self else { return }
+            guard !self.running, !self.waitingForNetwork, !self.stoppingGracefully else { return }
+            guard self.identity != nil else {
+                self.pendingAutoStartReason = "上次进程崩溃后自动恢复"
+                self.log("崩溃自动恢复：MFi 身份还没就绪，已排队等身份载入后再启动")
+                return
+            }
+            self.handleAutoStartTrigger(reason: "上次进程崩溃后自动恢复")
+        }
+    }
+
     private func handleExternalStop(reason: String) {
         if LANSimulator.isActive {
             log("局域网投屏模拟器：忽略车机蓝牙外部停止（\(reason)），该模式不依赖蓝牙绑定")
@@ -2200,6 +2255,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
         keepAlive.start()
 
+        // 这一轮真正开始推流：写下标记。进程若被崩溃/系统强杀带走，下次启动能认出来。
+        RunBreadcrumb.markSessionActive()
         running = true
         receivedVideo = false
         startDisconnectWatchdog()
@@ -2372,6 +2429,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         networkStartupTask = nil
         waitingForNetwork = false
         running = false
+        RunBreadcrumb.markSessionFinished()
         receivedVideo = false
         carPlayPausedForMarket = false
         probeStep = .idle

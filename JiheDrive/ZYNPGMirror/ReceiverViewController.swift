@@ -296,6 +296,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(backgrounded), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        // 锁屏（设备上锁）不会稳定地触发 didEnterBackground，单独盯这个通知。
+        NotificationCenter.default.addObserver(self, selector: #selector(deviceProtectedDataGone),
+                                               name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     }
 
     deinit {
@@ -2482,6 +2485,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroBanner.pause()
         guard running else { return }
         keepAlive.start()
+        receiver.noteAppPhase(.background)
+    }
+
+    /// 设备上锁：iOS 会回收 VideoToolbox 会话，先让推流引擎重建，避免第一帧就撞 -12903。
+    @objc private func deviceProtectedDataGone() {
+        heroBanner.pause()
+        guard running else { return }
+        keepAlive.start()
+        receiver.noteAppPhase(.background)
     }
 
     @objc private func becameActive() {
@@ -2490,7 +2502,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startIdleNetworkPoller()
         refreshDetectedSSIDSilently()
         refreshNetworkSummary()
-        if running { keepAlive.start() }
+        if running {
+            keepAlive.start()
+            receiver.noteAppPhase(.active)
+        }
     }
 
     @objc private func foregrounded() {
@@ -2509,6 +2524,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func backgrounded() {
         heroBanner.pause()
         stopIdleNetworkPoller()
+        receiver.noteAppPhase(.background)
         guard running else { return }
         if !keepAlive.isRunning {
             keepAlive.start()
@@ -2980,7 +2996,7 @@ extension ReceiverViewController {
                         self.audioRouteManager.snapshot.summaryText
                     }) { [unowned self] in self.audioRoutePage() }
                 ]),
-                SettingsSection("仪表画面", footer: editingLockedFooter ?? "CarPlay 主屏默认 30 FPS，iPhone 采集与编码量减半；极核重编码同样默认 30 FPS。锁屏会触发 VideoToolbox -12903 导致编码中断，投屏期间保持屏幕常亮，建议手动调低亮度进一步降温。", [
+                SettingsSection("仪表画面", footer: editingLockedFooter ?? "CarPlay 主屏默认 30 FPS，iPhone 采集与编码量减半；极核重编码同样默认 30 FPS。锁屏或切后台会触发 VideoToolbox -12903，2.1.20 起遇到这种情况会用上一关键帧冻结画面把推流顶住，不再退出投屏；解锁后自动回到实时画面。", [
                     .control("投屏帧率", icon: ("gauge.with.dots.needle.67percent", .systemGreen), frameRateControl),
                     .control("CarPlay 图标大小", icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl),
                     .control("CarPlay 外观", icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl)

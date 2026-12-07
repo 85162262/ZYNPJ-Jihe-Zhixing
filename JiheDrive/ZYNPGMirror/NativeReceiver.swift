@@ -179,6 +179,11 @@ final class NativeReceiver {
         log("无本机渲染模式：请求 \(configuration.width)×\(configuration.height) @ \(configuration.maxFPS) FPS \(configuration.videoCodec.displayName)（极核 \(configuration.zeehoFPS) FPS）；音频走 iPhone/蓝牙")
     }
 
+    /// 锁屏 / 前后台切换：通知推流引擎提前重建 VideoToolbox 会话。
+    func noteAppPhase(_ phase: ZeehoOutput.AppPhase) {
+        zeeho.noteAppPhase(phase)
+    }
+
     private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
         let generation = self.generation
         do {

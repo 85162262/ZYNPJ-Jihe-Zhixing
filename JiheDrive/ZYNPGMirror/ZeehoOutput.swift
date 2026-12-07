@@ -88,6 +88,19 @@ final class ZeehoOutput {
         session?.updateKeyMap(newMap)
     }
 
+    /// 前后台 / 锁屏状态。
+    /// iOS 在 App 退到后台或锁屏时会回收进程持有的 VideoToolbox 会话，
+    /// 之后第一次 encode 必然返回 -12903（kVTInvalidSessionErr）。
+    /// 提前把会话拆掉重建，回来时就不会再撞这个错误。
+    enum AppPhase { case active, background }
+
+    func noteAppPhase(_ phase: AppPhase) {
+        // session 只在本对象自己的队列上变更，先切过去再转发，避免跨队列读。
+        queue.async { [weak self] in
+            self?.session?.noteAppPhase(phase)
+        }
+    }
+
     func start(localAddress: String, targetAddress: String, phone: ZeehoPhoneInfo,
                targetFPS: Int = ZeehoOutput.defaultFPS,
                keyControlEnabled: Bool = true,
@@ -214,6 +227,22 @@ final class ZeehoOutput {
                     decoder = nil
                 }
             } else if shouldRequest {
+                requestKeyframe?()
+            }
+        }
+
+        /// 锁屏 / 退后台后系统会回收解码会话（-12903），提前拆掉并重新要一个 IDR。
+        func rebuildDecoder() {
+            queue.async { [self] in
+                decoder?.invalidate()
+                decoder = nil
+                lock.withLock {
+                    waitingForIDR = true
+                    decodeError = nil
+                    decoded = nil
+                }
+            }
+            if lock.withLock({ !cancelled && acceptingFrames && !paused }) {
                 requestKeyframe?()
             }
         }
@@ -442,6 +471,14 @@ final class ZeehoOutput {
         private var encoderCreatedAt = -Double.infinity
         private var lastEncoderCreateFailure = -Double.infinity
         private var lastEncodeLog = -Double.infinity
+        // 2.1.20：最近一个成功编码的关键帧。锁屏/后台时硬编码会被系统回收，
+        // 编码失败期间靠重发它把推流顶住，仪表就不会因为「没帧」关掉会话。
+        private var lastKeyframeData: Data?
+        private var frozenSince: Double = -.infinity
+        private var lastPhaseReset = -Double.infinity
+        private var lastPhase: ZeehoOutput.AppPhase?
+        /// 上一帧是不是被 VideoToolbox 主动丢掉的（限码率时的正常行为，不是故障）。
+        private var lastFrameWasDropped = false
         private var status = ""
         private var reportedPhase: ZeehoStreamPhase = .idle
         private var ultraMode: ReceiverConfiguration.UltraDisplayMode
@@ -600,6 +637,7 @@ final class ZeehoOutput {
                                let fallback = carPlayWaitingFrameImage(),
                                let encoded = encodeFrameBuffer(fallback, at: ProcessInfo.processInfo.systemUptime,
                                                                forceKeyframe: true) {
+                                if encoded.isKeyframe { lastKeyframeData = encoded.data }
                                 try current.sendH264(encoded.data)
                                 first = false
                                 onLog("已主动发送 CarPlay 首帧占位，等待仪表拉帧")
@@ -672,6 +710,39 @@ final class ZeehoOutput {
                                 }
                             }
                             guard let result else {
+                                // 只是被编码器按码率主动丢了一帧：重编一张关键帧补上，别当成故障。
+                                if lastFrameWasDropped,
+                                   let retry = buildFrame().flatMap({
+                                       encodeFrameBuffer($0, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
+                                   }) {
+                                    if retry.isKeyframe { lastKeyframeData = retry.data }
+                                    try current.sendH264(retry.data)
+                                    first = false
+                                    report(statusLabel)
+                                    reportPhase(.streaming)
+                                    continue
+                                }
+                                // 2.1.20：锁屏 / 退后台时 iOS 会回收硬编码会话，encode 连续报 -12903。
+                                // 这段时间仪表如果拉不到帧，会直接把整套投屏会话关掉——这就是
+                                // 日志里反复出现的「极核输出失败：极核会话已关闭」。
+                                // 所以只要手里还有上一帧 IDR，就原样重发一次把画面冻住，推流不断；
+                                // 每轮仍然继续尝试重建编码器，VT 恢复后立刻回到实时画面。
+                                let nowFrozen = ProcessInfo.processInfo.systemUptime
+                                if let cached = lastKeyframeData {
+                                    if frozenSince == -.infinity {
+                                        frozenSince = nowFrozen
+                                        onLog("编码器暂不可用（锁屏/后台），改用冻结帧维持推流，画面停在上一帧")
+                                    } else if nowFrozen - frozenSince > 20 {
+                                        frozenSince = -.infinity
+                                        throw ZYNPGZeehoError.timeout("等待 H.264 编码画面")
+                                    }
+                                    try current.sendH264(cached)
+                                    first = false
+                                    report("正在投屏 · 画面冻结（\(targetFPS) FPS）")
+                                    reportPhase(.streaming)
+                                    continue
+                                }
+                                // 手上还没有任何可复用的关键帧：保留原来的 3 秒硬等首帧逻辑
                                 var recovered = buildFrame().flatMap {
                                     encodeFrameBuffer($0, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
                                 }
@@ -687,11 +758,17 @@ final class ZeehoOutput {
                                 guard active else { break }
                                 guard let recovered else { throw ZYNPGZeehoError.timeout("等待 H.264 编码画面") }
                                 try current.sendH264(recovered.data)
+                                if recovered.isKeyframe { lastKeyframeData = recovered.data }
                                 first = false
                                 report(statusLabel)
                                 reportPhase(.streaming)
                                 continue
                             }
+                            if frozenSince != -.infinity {
+                                frozenSince = -.infinity
+                                onLog("编码器已恢复，画面回到实时")
+                            }
+                            if result.isKeyframe { lastKeyframeData = result.data }
                             try current.sendH264(result.data)
                             first = false
                             report(statusLabel)
@@ -705,7 +782,10 @@ final class ZeehoOutput {
                         guard active else { break }
                         failures += 1
                         if failures <= 3 || failures % 5 == 0 {
-                            onLog("极核输出失败（第 \(failures) 次）：\(error.localizedDescription)")
+                            // 冻结帧状态下断线，说明是仪表侧主动关的会话；否则多半是本机编码/网络问题。
+                            let frozenNote = frozenSince != -.infinity ? "（此前推流一直靠冻结帧维持）" : ""
+                            onLog("极核输出失败（第 \(failures) 次）：\(error.localizedDescription)\(frozenNote)")
+                            frozenSince = -.infinity
                         }
                         report("极核连接失败：\(error.localizedDescription)（第 \(failures) 次重试中）")
                         reportPhase(.retrying)
@@ -730,6 +810,27 @@ final class ZeehoOutput {
         }
 
         private var active: Bool { lock.withLock { !cancelled } }
+
+        /// 锁屏 / 切后台 / 回前台：iOS 会回收本进程持有的 VideoToolbox 会话。
+        /// 主动拆掉重建，让下一帧在干净状态下重新创建，而不是撞 -12903 再手忙脚乱地恢复。
+        func noteAppPhase(_ phase: ZeehoOutput.AppPhase) {
+            queue.async { [weak self] in
+                guard let self, self.active else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                // 同一状态重复通知（willResignActive / didEnterBackground / 锁屏 会连报三次）只处理第一次。
+                guard self.lastPhase != phase, now - self.lastPhaseReset >= 2.0 else { return }
+                self.lastPhase = phase
+                self.lastPhaseReset = now
+                self.encoder?.invalidate()
+                self.encoder = nil
+                self.lastKeyframe = -.infinity
+                self.mainSlot.rebuildDecoder()
+                self.altSlot.rebuildDecoder()
+                self.onLog(phase == .background
+                    ? "App 已退到后台/锁屏：已提前重建 VideoToolbox 会话，编码暂时失败时用冻结帧顶住"
+                    : "App 回到前台：已重建 VideoToolbox 会话")
+            }
+        }
 
         func cancel() {
             translator.reset()
@@ -757,6 +858,7 @@ final class ZeehoOutput {
         }
 
         private func encodeFrameBuffer(_ image: CVPixelBuffer, at now: Double, forceKeyframe: Bool) -> H264EncodedFrame? {
+            lastFrameWasDropped = false
             do {
                 if encoder == nil {
                     guard now - lastEncoderCreateFailure >= 0.15 else { return nil }
@@ -780,6 +882,8 @@ final class ZeehoOutput {
                 if frame?.isKeyframe == true { lastKeyframe = now }
                 return frame
             } catch H264EncoderError.frameDropped {
+                // 限码率时 VideoToolbox 主动丢帧是正常现象，下一帧照常提交即可。
+                lastFrameWasDropped = true
                 return nil
             } catch {
                 let failedSoonAfterCreate = (encoder == nil) || (now - encoderCreatedAt < 0.25)

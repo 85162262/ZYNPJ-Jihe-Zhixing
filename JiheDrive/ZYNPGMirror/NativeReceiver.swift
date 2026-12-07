@@ -6,6 +6,8 @@ import Network
 final class NativeReceiver {
     private let queue = DispatchQueue(label: "local.zynpg.jh.receiver")
     private var listener: NWListener?
+    /// 2.1.27：控制连接超时诊断要能说出「监听器到底就绪没有」，所以把 NWListener 的状态留一份文本快照。
+    private var listenerPhase = "未创建"
     private var connections: [UUID: NWConnection] = [:]
     private var sessions: [UUID: SessionState] = [:]
     private var reportedVideoStarted = false
@@ -201,9 +203,11 @@ final class NativeReceiver {
                 switch state {
                 case .ready:
                     guard let actualPort = candidate.port?.rawValue else { self.fail("监听器未获得端口"); return }
+                    self.listenerPhase = "就绪"
                     self.log("原生 RTSP 监听器已在端口 \(actualPort) 就绪")
                     DispatchQueue.main.async { onReady?(actualPort) }
                 case .failed(let error):
+                    self.listenerPhase = "失败：\(error.localizedDescription)"
                     if port != nil, case .posix(.EADDRINUSE) = error {
                         self.log("端口 \(port!) 已被占用，正在申请可用端口")
                         candidate.cancel(); self.listener = nil
@@ -212,6 +216,10 @@ final class NativeReceiver {
                         self.log("监听器在会话运行期间失效（已保留当前 CarPlay 连接）：\(error.localizedDescription)")
                         candidate.cancel(); self.listener = nil
                     } else { self.fail("监听器失败：\(error.localizedDescription)") }
+                case .waiting(let error):
+                    self.listenerPhase = "等待网络：\(error.localizedDescription)"
+                case .cancelled:
+                    self.listenerPhase = "已取消"
                 default: break
                 }
             }
@@ -257,6 +265,18 @@ final class NativeReceiver {
     }
 
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
+
+    /// 2.1.27：控制连接超时诊断快照。用来分辨「iAP2 没走通」还是「iAP2 通了、但 RTSP 监听器/控制连接没起来」。
+    /// 状态都归 receiver 队列管，调用方在 probe 队列，所以同步取一次快照。
+    func listenerSnapshot() -> String {
+        queue.sync {
+            var text = "RTSP 监听器=\(listenerPhase)"
+            if let port = listener?.port?.rawValue { text += "(端口 \(port))" }
+            text += " · 控制连接=\(connections.count) · 会话=\(sessions.count)"
+            text += " · 媒体链路=\(activeMedia != nil ? "在" : "无")"
+            return text
+        }
+    }
 
     func requestStopNavigation(reason: String, completion: (() -> Void)? = nil) {
         queue.async { [weak self] in
@@ -535,7 +555,7 @@ final class NativeReceiver {
     }
 
     private func stopOnQueue() {
-        generation = UUID(); listener?.cancel(); listener = nil
+        generation = UUID(); listener?.cancel(); listener = nil; listenerPhase = "已关闭"
         reportedVideoStarted = false
         zeeho.stop()
         DispatchQueue.main.async { [weak self] in self?.onZeehoPhase?(.idle) }

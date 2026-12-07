@@ -877,6 +877,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.refreshConnectionSteps()
         }
         sameDevice.onLog = { [weak self] in self?.log($0) }
+        // 2.1.27：控制连接超时时，探针要把「监听器是否就绪、控制连接有没有来」一起写进诊断。
+        sameDevice.diagnosticProvider = { [weak self] in
+            guard let self else { return "接收器已释放" }
+            return self.receiver.listenerSnapshot()
+        }
         sameDevice.onFinished = { [weak self] message in
             guard let self, !LANSimulator.isActive else { return }
             let failedIdx = self.probeStep.rawValue >= SameDeviceProbe.Step.identified.rawValue ? 2 : 1

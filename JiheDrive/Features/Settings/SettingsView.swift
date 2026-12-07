@@ -53,14 +53,14 @@ struct SettingsView: View {
             try? await Task.sleep(nanoseconds: 120_000_000)
             guard !Task.isCancelled, activeMainTab == .settings else { return }
             async let sign: Void = signin.refresh()
-            async let profile: Void = profileStore.refresh(vin: model.selectedVehicle?.vin)
+            async let profile: Void = profileStore.refresh(vin: model.selectedVehicle?.vinNo)
             _ = await (sign, profile)
             signin.startAutoSigninLoop()
             await signin.autoSigninIfNeeded()
         }
-        .onChange(of: model.selectedVehicle?.vin) { _ in
+        .onChange(of: model.selectedVehicle?.vinNo) { _ in
             guard activeMainTab == .settings else { return }
-            Task { await profileStore.refresh(vin: model.selectedVehicle?.vin) }
+            Task { await profileStore.refresh(vin: model.selectedVehicle?.vinNo) }
         }
         .onChange(of: scenePhase) { phase in
             guard phase == .active, activeMainTab == .settings else { return }

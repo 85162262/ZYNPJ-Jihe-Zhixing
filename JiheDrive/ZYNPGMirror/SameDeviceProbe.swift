@@ -42,7 +42,7 @@ final class SameDeviceProbe: @unchecked Sendable {
 
     /// 同一次启动内允许重建几次本机配件端点。iOS 的 CarPlay 会话状态是按配件端点缓存的，
     /// 上一次异常收尾后新会话会被忽略；换一个端点标识 + 显式停止旧会话通常就能恢复，不必重启手机。
-    private let maxAttempts = 3
+    private let maxAttempts = 2
     private var attemptIndex = 0
     private var baseDeviceID = ""
     private var activeDeviceID = ""
@@ -79,8 +79,8 @@ final class SameDeviceProbe: @unchecked Sendable {
                 self.stopOnQueue()
                 return
             }
-            // 只有「用户主动停 / 正常收尾」才算干净；断网看门狗和切网重启时链路可能已经没了，
-            // 这时候不能清标记，下一次启动要换配件名字。
+            // 2.1.19：媒体链路走本机回环后，离车自动收尾也算「干净结束」——
+            // iAP2 链路在本进程里，不随车机热点消失；只有链路已经没了才保留脏标记。
             if markClean, self.linked || self.requested {
                 CarPlaySessionJournal.sessionWasLive = false
             }
@@ -177,7 +177,7 @@ final class SameDeviceProbe: @unchecked Sendable {
         guard active, generation == run, expectsLocalControl, !controlConnected else { return }
         guard attemptIndex + 1 < maxAttempts else {
             CarPlaySessionJournal.sessionWasLive = false
-            finish("已用 3 个不同配件身份尝试，iPhone 仍未建立 CarPlay 控制连接。请到 设置 → 通用 → CarPlay → 我的车 里忽略这台车机，或关开一次 Wi-Fi 后重试；仍不行再重启 iPhone。")
+            finish("已用 \(maxAttempts) 个配件身份尝试（本机回环 + 局域网），iPhone 仍未建立 CarPlay 控制连接。这是 iOS 侧 CarPlay 会话卡死，App 内已无法自愈：请在 NewTerm 里 sudo -i 后执行 launchctl reboot userspace（保留越狱，约 10–30 秒），或重启 iPhone。")
             return
         }
         attemptIndex += 1

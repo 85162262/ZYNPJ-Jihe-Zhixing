@@ -2423,8 +2423,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             refreshNetworkSummary()
             applyUIState(animated: false)
             if timeout > 0, let since = wifiDisconnectedSince, now - since >= Double(timeout) {
-                log("极核 Wi-Fi / 仪表持续断开已达 \(timeout) 秒，自动关闭 CarPlay 与后台保活")
-                stop(endNavigationIfEnabled: true, reason: "断网自动关闭", markSessionClean: false) { [weak self] in
+                log("极核 Wi-Fi / 仪表持续断开已达 \(timeout) 秒，立即关闭 CarPlay 与后台保活（不等导航指令回执）")
+                // 2.1.19：车机已经不在链路上，导航指令注定发不出去；如果先等导航回执，
+                // 会把「会话还活着」的窗口再拉长几秒，正好撞上用户上划 App。
+                // 这里直接结束 CarPlay，并把本次结束记为干净结束（媒体走本机回环，链路仍可控）。
+                stop(endNavigationIfEnabled: false, reason: "断网自动关闭", markSessionClean: true) { [weak self] in
                     guard let self else { return }
                     self.autoStopBadgeText = "极核 Wi-Fi 断开，已自动关闭 CarPlay"
                     self.applyUIState(animated: true)
@@ -2836,7 +2839,7 @@ extension ReceiverViewController {
         let savedAutoStop = defaults.object(forKey: "wifiDisconnectAutoStopSeconds") as? Int
             ?? ReceiverConfiguration.DisconnectAutoStop.defaultOption.rawValue
         let autoStopOption = ReceiverConfiguration.DisconnectAutoStop(rawValue: savedAutoStop) ?? .defaultOption
-        autoStopControl.selectedSegmentIndex = ReceiverConfiguration.DisconnectAutoStop.allCases.firstIndex(of: autoStopOption) ?? 1
+        autoStopControl.selectedSegmentIndex = ReceiverConfiguration.DisconnectAutoStop.allCases.firstIndex(of: autoStopOption) ?? 0
         autoStopControl.addTarget(self, action: #selector(autoStopChanged), for: .valueChanged)
 
         let stopNaviDefault = defaults.object(forKey: "stopNavigationOnCarPlayExit") as? Bool ?? true

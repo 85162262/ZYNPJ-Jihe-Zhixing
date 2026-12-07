@@ -74,18 +74,23 @@ struct ReceiverConfiguration {
     }
 
     enum DisconnectAutoStop: Int, CaseIterable, Sendable {
+        // 2.1.19：车机链路一断就尽快收尾。CarPlay 媒体已走本机回环，
+        // 会话本身不依赖热点，5 秒足够滤掉偶发丢包，又能避免“车已断电、
+        // 会话还挂着”的长窗口——这个窗口里一旦 App 被上划，iOS 就会留下僵死会话。
+        case sec5 = 5
         case sec15 = 15
         case sec30 = 30
         case sec60 = 60
         case sec120 = 120
         case disabled = 0
 
-        static let defaultOption: DisconnectAutoStop = .sec30
+        static let defaultOption: DisconnectAutoStop = .sec5
 
         var title: String {
             switch self {
+            case .sec5: "5 秒（离车保护）"
             case .sec15: "15 秒"
-            case .sec30: "30 秒（推荐）"
+            case .sec30: "30 秒"
             case .sec60: "60 秒"
             case .sec120: "2 分钟"
             case .disabled: "关闭"

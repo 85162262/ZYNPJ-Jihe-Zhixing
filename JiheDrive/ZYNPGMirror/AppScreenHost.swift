@@ -159,6 +159,10 @@ final class AppScreenHost {
     func activate() {
         guard !isActive else { return }
         isActive = true
+        // 2.1.36：核心自己的启动/重绑/失联日志也进 App 日志，实车直接看端口变化。
+        bridge.onLog = { message in
+            AppDebugLog.shared.log(.hongguo, message)
+        }
         // 市场接管前先让上层暂停还在等待 7000 的 CarPlay 探针，
         // 否则两边同时占用极核输出，iOS 会一直等不到控制连接。
         onWillActivate?()
@@ -178,6 +182,7 @@ final class AppScreenHost {
         render()
         onActiveChange?(true)
         onLog?("应用市场：已进入（\(bridge.state.detail)；符号\(bridge.symbolsResolved ? "已" : "未")解析）")
+        onLog?("红果核心：端口 \(bridge.port) TCP 探测\(bridge.probeNow() ? "通" : "不通")")
 
         if !bridge.state.isRunning {
             showStatus("正在启动红果核心…")
@@ -1907,10 +1912,12 @@ final class AppScreenHost {
                 }
             } catch {
                 let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                let ns = error as NSError
                 DispatchQueue.main.async {
                     guard self.isActive else { return }
                     // 仪表上只有一条短暂状态条，日志要留下完整原因与核心状态，否则事后无法追溯。
-                    self.onLog?("红果：二维码获取失败（核心 \(self.bridge.state.detail)）：\(detail)")
+                    // 2.1.36：补上 NSError domain/code，“无法连接服务器”才分得清是端口死了还是别的。
+                    self.onLog?("红果：二维码获取失败（核心 \(self.bridge.state.detail)；\(ns.domain) \(ns.code)）：\(detail)")
                     self.showStatus("二维码获取失败：\(detail)", log: false)
                 }
             }
@@ -2007,7 +2014,8 @@ final class AppScreenHost {
                 DispatchQueue.main.async { completion(nil) }
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? "验证码发送失败"
-                self.onLog?("红果：短信验证码发送失败：\(message)")
+                let ns = error as NSError
+                self.onLog?("红果：短信验证码发送失败（核心 \(self.bridge.state.detail)；\(ns.domain) \(ns.code)）：\(message)")
                 DispatchQueue.main.async { completion(message) }
             }
         }

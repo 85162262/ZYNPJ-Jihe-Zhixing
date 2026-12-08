@@ -496,12 +496,16 @@ final class HongguoAPI {
         case coreUnavailable
         case server(String)
         case decoding
+        /// 2.1.36：loopback 连接本身失败。以前这里被 Foundation 的
+        /// “无法连接服务器。”盖住，分不清是核心没监听还是端口死了。
+        case transport(Int, String)
 
         var errorDescription: String? {
             switch self {
             case .coreUnavailable: return "红果核心未启动"
             case .server(let message): return message
             case .decoding: return "返回数据无法解析"
+            case .transport(let code, let message): return "连接红果核心失败（\(code)）：\(message)"
             }
         }
     }
@@ -515,6 +519,9 @@ final class HongguoAPI {
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 60
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // 核心只在本机 127.0.0.1，任何系统代理 / PAC 都不该掺和；清空代理字典，
+        // 避免越狱设备的全局代理把 loopback 请求送到一个不存在的代理上。
+        configuration.connectionProxyDictionary = [:]
         session = URLSession(configuration: configuration)
     }
 
@@ -717,7 +724,21 @@ final class HongguoAPI {
         try decode(try await sendData(request), as: T.self)
     }
 
-    private func sendData(_ request: URLRequest) async throws -> Data {
+    private func sendData(_ request: URLRequest, allowRecovery: Bool = true) async throws -> Data {
+        do {
+            return try await rawSend(request)
+        } catch let error as URLError {
+            // 2.1.36 自愈：-1004/-1001/-1005 基本都是核心 listener 没了或端口变了。
+            // 先让桥接层确认端口、必要时重启核心，再把同一个请求重发一次。
+            let recoverable: Set<URLError.Code> = [.cannotConnectToHost, .timedOut, .networkConnectionLost]
+            if allowRecovery, recoverable.contains(error.code), await bridge.recoverIfNeeded() {
+                return try await sendData(request, allowRecovery: false)
+            }
+            throw Failure.transport(error.code.rawValue, error.localizedDescription)
+        }
+    }
+
+    private func rawSend(_ request: URLRequest) async throws -> Data {
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status >= 400 {

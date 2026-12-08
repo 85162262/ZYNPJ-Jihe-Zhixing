@@ -740,9 +740,13 @@ final class SameDeviceProbe: @unchecked Sendable {
         }
         // 沿用旧端点时先问一句「旧会话还在吗」：0x4304 回来才算真的收干净，
         // 这一轮可以直接用同一端点重新发 0x4301，不用再回炉重建一整轮。
-        log("沿用旧端点：先发 0x4303 确认上次会话是否还挂在系统里（最多等 5 s 的 0x4304）")
+        log("沿用旧端点：先发 0x4303 确认上次会话是否还挂在系统里（最多等 2.5 s 的 0x4304）")
         CarPlayTimeline.mark("接旧账：发 0x4303", log: log)
-        requestSessionStop(timeout: 5.0, repeats: true) { [weak self] acked in
+        // 2.1.34：唯一一处相对 2.1.33 的改动，只为验证「等多久」这一个变量。
+        // 15:08 日志：两次实车都是等满 5.33 s 也没等到 0x4304，而 0x4301 一发 94 ms 就回了控制连接，
+        // 说明这段等待对 iOS 没有任何约束力。先砍到 2.5 s（0.9 s 仍补发一次 0x4303），
+        // 2.1.31 当时砍的正是这个数，但那一版还同时改了另外三处，责任分不清；这次只动它。
+        requestSessionStop(timeout: 2.5, repeats: true) { [weak self] acked in
             guard let self else { return }
             self.queue.async {
                 guard self.active else { return }
@@ -752,7 +756,7 @@ final class SameDeviceProbe: @unchecked Sendable {
                     CarPlayTimeline.mark("接旧账：0x4304 已回", log: self.log)
                 } else {
                     self.log("旧端点没有可收尾的会话（0x4304 未到）：不换身份，继续用端点 #\(self.identityRotation) 发起 CarPlay——iOS 的会话缓存按端点记，换新端点反而丢掉唯一可能认账的那条")
-                    CarPlayTimeline.mark("接旧账：等满 5 s 没有 0x4304", log: self.log)
+                    CarPlayTimeline.mark("接旧账：等满 2.5 s 没有 0x4304", log: self.log)
                 }
                 do { try self.startCarPlayRequests(configuration) }
                 catch { self.finish("会话请求失败：\(error)") }

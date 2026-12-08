@@ -153,8 +153,10 @@ final class CarPlayMediaSession {
                 }
             }
             if !replies.contains(where: { ($0["type"] as? Int) == 110 }) {
-                onLog?("警告：iPhone 本次没有请求主屏流 110，极核仪表拿不到画面。"
-                    + "常见原因是会话声明了 altScreen（副屏），请关闭副屏开关后重连。")
+                // 17:23 的现场日志里，iPhone 先只 SETUP 了 111，290 ms 后又单独 SETUP 了 110。
+                // 所以这里只是提示，不是错误；真正没 110 时仪表才会黑屏。
+                onLog?("提示：本次 SETUP 未包含主屏流 110（若随后另一个 SETUP 补上则忽略）。"
+                    + "若始终没有 110，极核仪表拿不到画面，常见原因是会话声明了 altScreen（副屏），可关闭副屏开关后重连。")
             }
             response["streams"] = replies
         } else {
@@ -222,6 +224,12 @@ final class CarPlayMediaSession {
                     do {
                         for unit in try altScreen.append(bytes) {
                             self.probeReport.altScreenFrames += 1
+                            if self.probeReport.altScreenFrames == 1 {
+                                // 2.1.37：空配置记录放行后，第一帧的头 8 字节能直接看出是 H.264（00 00 00 01 67/65）
+                                // 还是 HEVC（… 40/42），下次现场就不用再猜。
+                                let head = unit.prefix(8).map { String(format: "%02x", $0) }.joined(separator: " ")
+                                self.onLog?("副屏 111 首帧头部：\(head)（\(unit.count) 字节）")
+                            }
                             if unit.count >= 1024 {
                                 self.probeReport.altScreenLiveFrames += 1
                                 if self.probeReport.altScreenLiveFrames == 1 {

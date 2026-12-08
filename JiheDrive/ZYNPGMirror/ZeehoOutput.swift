@@ -615,6 +615,7 @@ final class ZeehoOutput {
                         reportPhase(.connectedWaitingVideo)
                         var first = true
                         var nextFrame = ProcessInfo.processInfo.systemUptime
+                        var lastFusionMapSource = ""
                         while active {
                             try current.checkHealth()
                             let (mode, provider, fusionProvider, appProvider) = lock.withLock {
@@ -666,8 +667,19 @@ final class ZeehoOutput {
                                 let nowUptime = ProcessInfo.processInfo.systemUptime
                                 switch mode {
                                 case .fusionMap:
-                                    let altImage = self.altSlot.currentLatest()
-                                    let fittedAlt = altImage.flatMap { try? self.fittedImage($0) }
+                                    // 2.1.37：副屏 111 只在苹果地图真正导航时才出帧，平时没有新鲜帧。
+                                    // 这时改用 CarPlay 主屏（110）当底图：高德/百度在 CarPlay 里跑的时候，
+                                    // 主屏就是它们的地图，融合仪表也就有了地图，不再是一片黑底。
+                                    let altAge = self.altSlot.stats().lastDecodedAge
+                                    let altFresh = altAge.map { $0 < 1.5 } ?? false
+                                    let altImage = altFresh ? self.altSlot.currentLatest() : nil
+                                    let mapImage = altImage ?? self.mainSlot.currentLatest()
+                                    let sourceName = altImage != nil ? "副屏111(苹果地图)" : (mapImage != nil ? "主屏110(CarPlay 前台 App)" : "无")
+                                    if sourceName != lastFusionMapSource {
+                                        lastFusionMapSource = sourceName
+                                        onLog("融合地图底图来源：\(sourceName)")
+                                    }
+                                    let fittedAlt = mapImage.flatMap { try? self.fittedImage($0) }
                                     let snap = provider?() ?? (.empty, false, nil)
                                     let overlayState = fusionProvider?(mode, nowUptime) ?? .empty
                                     return self.ultraRenderer.renderFusionDashboard(

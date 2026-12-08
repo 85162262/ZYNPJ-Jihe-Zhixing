@@ -2974,17 +2974,37 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let name = "ZYNPJ-CarPlay-\(formatter.string(from: Date())).txt"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let text = carPlayDiagnosticsText()
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let directory = documents.appendingPathComponent("诊断导出", isDirectory: true)
+        let url = directory.appendingPathComponent(name)
         do {
-            try carPlayDiagnosticsText().write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
         } catch {
             alert("导出失败", error.localizedDescription)
             return
         }
-        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        activity.popoverPresentationController?.sourceView = (settingsNavigation ?? self).view
-        activity.popoverPresentationController?.sourceRect = CGRect(x: 0, y: 0, width: 1, height: 1)
-        (settingsNavigation ?? self).present(activity, animated: true)
+        // 2.1.37：不再弹系统分享面板。iOS 16 上 UIActivityViewController 的 ShareSheet
+        // XPC 在设备重负载时会同步卡住主线程，超过 10 s 直接被 watchdog 以
+        // 0x8BADF00D 杀掉（17:23 那份 ips 就是卡在 SFShareSheetSlotManager 的同步回复上）。
+        // 改成落盘到 Documents（Info.plist 已开 UIFileSharingEnabled）+ 剪贴板，这两条都不走远程视图服务。
+        let alertController = UIAlertController(
+            title: "诊断已导出",
+            message: "已保存：文件 App › 我的 iPhone › JiheDrive › 诊断导出 › \(name)\n\(lines.count) 行，\(text.count) 字节。",
+            preferredStyle: .alert
+        )
+        alertController.addAction(UIAlertAction(title: "复制全部", style: .default) { _ in
+            UIPasteboard.general.string = text
+        })
+        alertController.addAction(UIAlertAction(title: "打开文件 App", style: .default) { _ in
+            if let shared = URL(string: "shareddocuments://") {
+                UIApplication.shared.open(shared)
+            }
+        })
+        alertController.addAction(UIAlertAction(title: "好", style: .cancel))
+        (settingsNavigation ?? self).present(alertController, animated: true)
     }
 
     @objc private func clearLog() {

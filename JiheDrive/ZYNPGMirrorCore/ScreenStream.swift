@@ -34,6 +34,10 @@ public final class ScreenStream {
                     let plain = try ChaChaPoly.open(box, using: key, authenticating: header)
                     counter += 1; result.append(try Self.annexB(plain))
                 case 1:
+                    // 2.1.37：副屏 111 的首个配置记录经常是空的 —— 参数集随首个关键帧
+                    // 带内下发。2.1.36 及以前这里直接 throw，整条副屏通道被判死，
+                    // 融合地图永远出不来（17:23 日志：不支持的 HEVC 配置，配置记录 0 字节）。
+                    if body.isEmpty { break }
                     let parsed: (VideoCodec, Data)
                     do { parsed = try Self.configuration(body) }
                     catch {

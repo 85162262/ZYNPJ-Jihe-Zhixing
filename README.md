@@ -1,4 +1,4 @@
-# ZYNPJ 极核智行 · 2.1.36（红果核心自愈）
+# ZYNPJ 极核智行 · 2.1.37（导出闪退修复 + 融合地图）
 
 极核（ZEEHO）AE5i Pro 车主的自用 iOS 客户端。外壳沿用阿龙 `along-zhuan-yong` 的四 Tab，第二页整体替换为 ZYNPG 的同机 CarPlay 接收与极核仪表推流，保留 BMS 电池页，并把红果 Go 核心静态链接进主二进制。
 
@@ -12,8 +12,8 @@
 
 | 项目 | 内容 |
 |---|---|
-| 当前版本 | **2.1.36 (build 43) · 红果修复** |
-| 安装包 | [Releases · v2.1.36](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.36) |
+| 当前版本 | **2.1.37 (build 44) · 稳定** |
+| 安装包 | [Releases · v2.1.37](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.37) |
 | IPA | `ZYNPJ-Jihe-v2-unsigned.ipa` |
 | 大小 | 16,796,426 字节 |
 | SHA-256 | `4E49A8E14890247738289A449B69C7713CB7682A27588F06A561E31386B57FE5` |
@@ -66,7 +66,11 @@ IPA 为无签名包，需要 TrollStore、Sideloadly、AltStore 等工具自签�
 
 ## 更新日志
 
-### 2.1.36（build 43，2026-12-08，当前 Latest）
+### 2.1.37（build 44，2026-12-08，当前 Latest）
+
+导出诊断不再弹系统分享面板：iOS 16 上 `UIActivityViewController` 的 ShareSheet XPC 会同步卡住主线程，10 s 后被 watchdog 以 `0x8BADF00D` 杀掉（17:23 ips）。改为写 `Documents/诊断导出/` + 普通弹窗（复制全部 / 打开文件 App），实测可用。副屏 111 首个配置记录为 0 字节时不再判死通道（参数集随首个关键帧带内下发），实车 `副屏 111 首帧头部：00 00 00 01 27 …` → `极核副屏 111首帧解码成功：1024×600` → `副屏地图 111 已收到实时地图画面（帧 #16）`。融合底图改为自动：副屏 1.5 s 无新帧就用 CarPlay 主屏（高德/百度在 CarPlay 里跑时即为其地图）。构建 run `48030618174`，16,810,859 B，`check-2.1.37` PASS（3 符号 + 9 文案 + 旧分享面板 0 次）。
+
+### 2.1.36（build 43）
 
 红果（应用市场）在 2.1.35 上「核心运行中但连不上」：`Serve` 提前返回后 listener 被关、Swift 仍拿旧端口，所有请求 -1004（Foundation 显示为「无法连接服务器。」，二进制里查不到这句）。本版四层一起修：Go 监督循环原端口重绑 + core.log 落盘；桥接启动 TCP 探测、失败 Stop 重开、15 s 看门狗、fd 上限抬到 1024；请求层禁代理、-1004 自愈重试一次、错误带 code；日志补端口探测与 NSError domain/code。只动红果链路，投屏/帧率/接旧账/副屏 111 未动。构建 run `48024410989`，16,809,435 B，`check-2.1.36` PASS（6 符号 + 13 文案）。
 

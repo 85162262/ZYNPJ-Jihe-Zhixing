@@ -753,6 +753,7 @@ final class NativeReceiver {
             return RTSPResponse(body: try state.media!.setup(request.body), contentType: "application/x-apple-binary-plist")
         case ("RECORD", _):
             guard state.media != nil else { throw ProtocolError.malformed("在 SETUP 前收到 RECORD") }
+            CarPlayTimeline.mark("RECORD", log: log)
             log("已接受 CarPlay RECORD，正在直接转发至极核仪表")
             return RTSPResponse()
         case ("POST", "/pair-setup"):

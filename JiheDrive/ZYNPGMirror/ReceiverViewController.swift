@@ -29,7 +29,8 @@ enum RunBreadcrumb {
 
     static func timeText(_ date: Date) -> String {
         let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
+        // 2.1.33：毫秒时间戳，才能分清「iOS 拖的 5 s」和「我们自己拖的」。
+        formatter.dateFormat = "HH:mm:ss.SSS"
         return formatter.string(from: date)
     }
 }
@@ -174,7 +175,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private static let logTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
+        // 2.1.33：日志带毫秒，握手每一步的先后顺序才对得上。
+        formatter.dateFormat = "HH:mm:ss.SSS"
         return formatter
     }()
 

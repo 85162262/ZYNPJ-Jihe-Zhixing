@@ -13,6 +13,8 @@ EXPECT_SYMBOLS = {
     "lastDecodedUptime": 1,
     "altSlotStats": 1,
     "shareddocuments": 1,
+    # 设置页新增「更新发布页」行（build 45）
+    "appVersionText": 1,
 }
 
 EXPECT_TEXT = [
@@ -28,6 +30,8 @@ EXPECT_TEXT = [
     # 110 提示文案（不再是"警告"）
     "提示：本次 SETUP 未包含主屏流 110",
     "若随后另一个 SETUP 补上则忽略",
+    # 设置页「更新发布页」指向的 GitHub Releases latest
+    "https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/latest",
 ]
 
 
@@ -66,9 +70,24 @@ def main() -> int:
 
     ok = True
     print(f"IPA 版本: {version} / build {build}")
-    if (version, build) != ("2.1.37", "44"):
-        print(f"FAIL 期望 2.1.37 / 44，实际 {version} / {build}")
+    if (version, build) != ("2.1.37", "45"):
+        print(f"FAIL 期望 2.1.37 / 45，实际 {version} / {build}")
         ok = False
+
+    # appex 的 Info.plist 必须声明 CFBundleExecutable，否则 ldid -s 整包会报
+    # "Cannot find key CFBundleExecutable"，TrollStore 装机返回 error 175。
+    appex_bad = []
+    for appex in app.glob("PlugIns/*.appex"):
+        with (appex / "Info.plist").open("rb") as fh:
+            appex_plist = plistlib.load(fh)
+        if not appex_plist.get("CFBundleExecutable"):
+            appex_bad.append(appex.name)
+    if appex_bad:
+        print(f"FAIL appex 缺 CFBundleExecutable: {', '.join(appex_bad)}")
+        ok = False
+    else:
+        count = len(list(app.glob('PlugIns/*.appex')))
+        print(f"PASS appex CFBundleExecutable（{count} 个扩展）")
 
     if not plist.get("UIFileSharingEnabled"):
         print("FAIL Info.plist 未开启 UIFileSharingEnabled")

@@ -69,13 +69,26 @@ CarPlay 的仪表盘（cluster / altScreen 111）在协议上只对**苹果地�
 
 结论：2.1.37 定为**当前稳定版**。剩余未修项与本版无关：BMS（蚂蚁 BLE）在锁屏/回前台来回切时掉线重连超时，属蓝牙链路，单独排期。
 
+## 四、我的页新增「更新发布页」入口（build 45）
+
+「我的 → 支持」组，在「请我喝杯咖啡」下面多一行：
+
+| 行 | 右侧 | 点击行为 |
+|---|---|---|
+| 更新发布页 | `GitHub · v2.1.37`（取 `CFBundleShortVersionString`） | 打开 GitHub Releases latest：`https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/latest` |
+
+用 `releases/latest` 而不是写死某个 tag，以后发新版本不用改代码，这行永远指向最新一版。
+
+同批还修了一个影响巨魔安装的问题：`JiheDriveWidget/Info.plist` 缺 `CFBundleExecutable` / `CFBundlePackageType`，TrollStore 装包时 `ldid -s Payload/JiheDrive.app` 会报 `Cannot find key CFBundleExecutable` 并以 error 175 中止。已补上并有自检项守着。
+
 ## 构建与校验
 
 | 项 | 值 |
 |---|---|
-| 分支 / 提交 | `release/2.1.37` / `fda2bdb` |
-| CI run | `48030618174`（success） |
-| IPA | 16,810,859 B |
-| SHA-256 | `81C34B710898C56D0C0C938947162623BAD55E780411CC391A1BACEE6B6C1363` |
-| 版本 | 2.1.37 / build 44 |
-| 自检 | `python check-2.1.37.py <ipa>` → RESULT PASS（3 符号 + 9 条文案 + 旧分享面板已移除） |
+| 分支 / 提交 | `release/2.1.37` / `894af7d` |
+| CI run | `48086990466`（success） |
+| IPA | 16,811,426 B |
+| SHA-256 | `AF571C28B6FD714E58303F92538D8D204C7A0FAD6265AF7DEA2C532DDF8A43C9` |
+| 版本 | 2.1.37 / **build 45** |
+| 自检 | `python check-2.1.37.py <ipa>` → RESULT PASS（4 符号 + 10 条文案 + appex 键检查 + 旧分享面板已移除） |
+| 巨魔可签性 | `ldid -s Payload/JiheDrive.app` → 0（含 appex） |

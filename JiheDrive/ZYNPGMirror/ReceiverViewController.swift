@@ -142,6 +142,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let simulatorStatus = StatusLabel()
 
     private weak var settingsNavigation: UINavigationController?
+    /// 2.1.35：60 FPS 是实验档，确认框点「仍然使用」后置位，避免每次改图标大小都再弹一次。
+    private var highFrameRateConfirmed = false
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
     private var idleNetworkPollTimer: DispatchSourceTimer?
     private var networkStartupTask: Task<Void, Never>?
@@ -1246,9 +1248,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let fps = effectiveZeehoFPS
         config.width = ZeehoOutput.width
         config.height = ZeehoOutput.height
-        // CarPlay 主屏固定 30 FPS：iPhone 采集与编码量减半，是本轮降温的主要来源。
+        // CarPlay 主屏默认 30 FPS：iPhone 采集与编码量减半，是本轮降温的主要来源。
         // 2.1.9 首次连不上在重启 iPhone 后即恢复，确认与 30 FPS 无关。
-        config.maxFPS = 30
+        // 2.1.35：只有 60 FPS 实验档把它抬到 60——否则极核侧只是把同一批 30 FPS 帧重复编码，
+        // 既不会更流畅，还要多烧一倍编码；25/20 档仍按 30 请求，多出来的帧由极核侧按目标帧率丢。
+        config.maxFPS = min(60, max(30, fps))
         config.zeehoFPS = fps
         config.videoCodec = .h264
         config.widthPhysicalMM = iconWidthMM
@@ -2663,10 +2667,44 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     @objc private func displaySettingChanged() {
         guard !running else { return }
+        // 2.1.35：选中 60 FPS 先确认一次。60 档会把 CarPlay 主屏请求一起抬到 60，
+        // iPad/iPhone 的采集与编码量翻倍，2.1.22 实车在这档把链路压垮过。
+        if selectedZeehoFPS >= 60, !highFrameRateConfirmed {
+            confirmHighFrameRate()
+            return
+        }
+        if selectedZeehoFPS < 60 { highFrameRateConfirmed = false }
         saveDisplaySettings()
         refreshZeehoSummary()
         if !waitingForNetwork { applyUIState(animated: false) }
         reloadVisibleSettings()
+    }
+
+    private func confirmHighFrameRate() {
+        let alert = UIAlertController(
+            title: "60 FPS 是实验档",
+            message: "选它会同时把 CarPlay 主屏请求抬到 60 FPS，采集、解码、重编码全部翻倍。2.1.22 实车在这档出过锁屏时仪表关 10922、以及 VideoToolbox 堆损坏崩溃。只在插电、前台、短时测试时用；锁屏与后台仍会自动降到 15 FPS。",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "仍然使用", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            self.highFrameRateConfirmed = true
+            self.saveDisplaySettings()
+            self.refreshZeehoSummary()
+            if !self.waitingForNetwork { self.applyUIState(animated: false) }
+            self.reloadVisibleSettings()
+            self.log("投屏帧率切到 60 FPS（实验档）：CarPlay 主屏请求同步抬到 60")
+        })
+        alert.addAction(UIAlertAction(title: "退回 30 FPS", style: .cancel) { [weak self] _ in
+            guard let self else { return }
+            // 只改选中项，不触发 valueChanged，避免递归再弹框。
+            self.frameRateControl.selectedSegmentIndex = ReceiverConfiguration.zeehoFPSOptions.firstIndex(of: 30) ?? 0
+            self.saveDisplaySettings()
+            self.refreshZeehoSummary()
+            if !self.waitingForNetwork { self.applyUIState(animated: false) }
+            self.reloadVisibleSettings()
+        })
+        (settingsNavigation ?? self).present(alert, animated: true)
     }
 
     private func saveDisplaySettings() {
@@ -2983,22 +3021,12 @@ extension ReceiverViewController {
     fileprivate func configureSettingsControls() {
         let defaults = UserDefaults.standard
 
-        // 2.1.9 一次性把旧的 60 FPS 默认值降到 30 FPS。迁移只执行一次，
-        // 之后用户仍可在设置里主动切回 60 FPS。
-        let powerMigrationKey = "powerDefaults30_v1"
-        if !defaults.bool(forKey: powerMigrationKey) {
-            if let saved = defaults.object(forKey: "zeehoTargetFPS") as? Int, saved > 30 {
-                defaults.set(30, forKey: "zeehoTargetFPS")
-            }
-            defaults.set(true, forKey: powerMigrationKey)
-        }
-
+        // 2.1.9 的一次性迁移（把旧 60 默认值降到 30）已经在各台设备上跑过；
+        // 2.1.35 把 60 放回选项后不再降级，只把不在选项里的历史值落回最近一档。
         let savedFPS = defaults.object(forKey: "zeehoTargetFPS") as? Int ?? ZeehoOutput.defaultFPS
         frameRateControl.selectedSegmentIndex = ReceiverConfiguration.zeehoFPSOptions.firstIndex(of: savedFPS)
             ?? ReceiverConfiguration.zeehoFPSOptions.firstIndex(of: ZeehoOutput.defaultFPS)
             ?? 0
-        // 2.1.23：选项里已经删掉 60 FPS，把旧设置（60）就地落回 30，避免下次启动
-        // 又从别的地方读到 60 再压垮链路。
         if !ReceiverConfiguration.zeehoFPSOptions.contains(savedFPS) {
             defaults.set(selectedZeehoFPS, forKey: "zeehoTargetFPS")
         }
@@ -3160,7 +3188,7 @@ extension ReceiverViewController {
                         self.audioRouteManager.snapshot.summaryText
                     }) { [unowned self] in self.audioRoutePage() }
                 ]),
-                SettingsSection("仪表画面", footer: editingLockedFooter ?? "帧率上限 30 FPS：2.1.22 实车证明 60 FPS 会压垮 1024×600 的抓屏→编码→仪表链路（锁屏时仪表收不到有效帧直接关 10922 会话，还会触发 VideoToolbox 堆损坏崩溃），25/30 FPS 同场景稳定。2.1.21 起锁屏/切后台不再提前拆 VideoToolbox 会话（2.0.0 的路径），只在设备上锁回收数据保护密钥时才重建，真撞到 -12903 用上一关键帧顶住；锁屏/后台自动降到 15 FPS。", [
+                SettingsSection("仪表画面", footer: editingLockedFooter ?? "30 FPS 是推荐档；60 FPS 是 2.1.35 重新放开的实验档，选中会把 CarPlay 主屏请求一起抬到 60（否则极核只是把同一批 30 FPS 帧重复编码，不会更流畅），采集、解码、重编码全线翻倍。2.1.22 实车在 60 档出过锁屏时仪表关 10922 会话，以及 VideoToolbox 堆损坏崩溃（后者已在 2.1.23 修掉，VT 回调盒常驻）。25 / 20 FPS 是省电档。锁屏与切后台一律降到 15 FPS，低电量钳到 30，热压力降到 25。", [
                     .control("投屏帧率", icon: ("gauge.with.dots.needle.67percent", .systemGreen), frameRateControl),
                     .control("CarPlay 图标大小", icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl),
                     .control("CarPlay 外观", icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl)

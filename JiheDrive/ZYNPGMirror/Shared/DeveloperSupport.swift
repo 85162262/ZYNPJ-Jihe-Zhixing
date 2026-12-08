@@ -5,4 +5,6 @@ import Foundation
 enum DeveloperSupport {
     static let email = "hl8380@qq.com"
     static let alipay = URL(string: "https://qr.alipay.com/fkx19983vz7heydpdntaz7d")!
+    /// 更新发布页：GitHub Releases 的 latest 跳转，永远落在最新一版。
+    static let releases = URL(string: "https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/latest")!
 }

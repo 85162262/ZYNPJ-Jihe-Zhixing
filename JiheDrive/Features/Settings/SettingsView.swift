@@ -237,14 +237,32 @@ struct SettingsView: View {
 
     private var coffeeSection: some View {
         AppleCard(padding: EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)) {
-            row(
-                icon: "cup.and.saucer.fill",
-                title: "请我喝杯咖啡",
-                detail: ""
-            ) {
-                showCoffee = true
+            VStack(spacing: 0) {
+                row(
+                    icon: "cup.and.saucer.fill",
+                    title: "请我喝杯咖啡",
+                    detail: ""
+                ) {
+                    showCoffee = true
+                }
+
+                HairLine().padding(.leading, 44)
+
+                row(
+                    icon: "arrow.down.circle.fill",
+                    title: "更新发布页",
+                    detail: appVersionText
+                ) {
+                    UIApplication.shared.open(DeveloperSupport.releases)
+                }
             }
         }
+    }
+
+    /// 右列展示当前包版本，点击行打开 GitHub Releases latest。
+    private var appVersionText: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        return version.isEmpty ? "GitHub" : "GitHub · v\(version)"
     }
 
     private var logoutButton: some View {

@@ -61,6 +61,8 @@ final class CarPlayMediaSession {
     private var altUIShownAck = false
     private var altSuggestUIWasCleared = false
     private var pendingShowUI = false
+    /// 2.1.33：事件通道刚连上时先压住外观/副屏命令，等首个视频访问单元到达再补发。
+    private var deferredAppearance = false
     var onLog: ((String) -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
     var onAltVideo: ((Data, VideoCodec) -> Void)?
@@ -111,7 +113,11 @@ final class CarPlayMediaSession {
                                     if self.videoPackets <= 2 {
                                         self.onLog?("已解码 \(screen.codec.displayName) 访问单元 \(self.videoPackets)（\(unit.count) 字节）")
                                     }
+                                    if self.videoPackets == 1 {
+                                        CarPlayTimeline.mark("首帧（视频访问单元 1）", log: self.onLog)
+                                    }
                                     self.onVideo?(unit, screen.codec)
+                                    if self.videoPackets == 1 { self.flushDeferredAppearance() }
                                 }
                             } catch { self.onLog?("视频数据被拒绝：\(error)"); throw error }
                         }
@@ -383,13 +389,22 @@ final class CarPlayMediaSession {
             self?.onLog?("事件通道已关闭")
         }
         connection.start()
+        CarPlayTimeline.mark("事件通道建立", log: onLog)
+        // 2.1.33：外观（白天/夜间）与副屏 showUI 都不再挤在事件通道刚连上的那一秒。
+        // 实车两次成功日志里，这条命令一发出去就吃 408，且 5 s 后才回；而同一窗口里
+        // iOS 的 SETUP → RECORD 也整整停了 5 s。先压住，等首个视频访问单元到了再补发。
+        deferredAppearance = true
+        onLog?("外观/副屏命令已延后，等首帧到达后再发（不占 SETUP/RECORD 窗口）")
+    }
+
+    /// 首帧到手后再补发被压住的外观/副屏命令。
+    private func flushDeferredAppearance() {
+        guard deferredAppearance else { return }
+        deferredAppearance = false
+        guard hasEventChannel else { return }
         flushNightMode()
         flushPendingAltUI()
-        queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            guard let self, self.isAltScreenNegotiated, self.hasEventChannel,
-                  self.altVideo == nil, !self.altUIShownAck else { return }
-            self.showAltUI(force: true)
-        }
+        if isAltScreenNegotiated, altVideo == nil, !altUIShownAck { showAltUI(force: true) }
     }
 
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
@@ -612,6 +627,7 @@ final class CarPlayMediaSession {
         event = nil; video = nil; altVideo = nil
         timing = nil; screen = nil; altScreen = nil; eventCipher = nil
         pendingCommands.removeAll()
+        deferredAppearance = false
         altUIShownAck = false; altUIShownURL = nil; altSuggestUIWasCleared = false; pendingShowUI = false
     }
 

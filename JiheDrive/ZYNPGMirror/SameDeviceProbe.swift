@@ -291,6 +291,7 @@ final class SameDeviceProbe: @unchecked Sendable {
     func didConnectControl() {
         queue.async { [weak self] in
             guard let self, self.active else { return }
+            CarPlayTimeline.mark("收到控制连接（第 \(self.attemptIndex + 1) 轮）", log: self.log)
             self.controlConnected = true
             self.recoveringFromAbnormalEnd = false
             CarPlayRecoveryLedger.markHealthy()
@@ -310,6 +311,8 @@ final class SameDeviceProbe: @unchecked Sendable {
         self.baseDeviceID = configuration.deviceID
         self.baseName = configuration.name
         self.attemptIndex = 0
+        // 2.1.33：从这一刻开始给整条恢复链路记耗时，只写日志，不动时序。
+        CarPlayTimeline.reset()
 
         let ledger = CarPlayRecoveryLedger.load()
         recoveryRound = ledger.round
@@ -325,7 +328,11 @@ final class SameDeviceProbe: @unchecked Sendable {
         lastSelfProbeOK = nil
 
         if recoveringFromAbnormalEnd {
-            log("上次 CarPlay 会话没有收干净（\(ledger.summary)），本轮从第 \(recoveryRound + 1) 轮恢复开始：首个身份 #\(rotationBase)，\(rotatesName ? "配件名称同步更换" : "只换端点标识、保留原配件名；RSA 身份与配对密钥不动")")
+            // 2.1.33：这句原来说「首个身份 #1」，实际第 1 轮用的是上次那个端点 #3，读日志的人会以为没接上旧账。
+            let firstIdentity = reuseDeviceID.isEmpty
+                ? "首个身份 #\(rotationBase)"
+                : "首个身份沿用上次端点 #\(reuseRotation)"
+            log("上次 CarPlay 会话没有收干净（\(ledger.summary)），本轮从第 \(recoveryRound + 1) 轮恢复开始：\(firstIdentity)，\(rotatesName ? "配件名称同步更换" : "只换端点标识、保留原配件名；RSA 身份与配对密钥不动")")
             if !reuseDeviceID.isEmpty {
                 log("2.1.29 接旧账：第 1 轮先用上次那个端点（#\(reuseRotation) · \(reuseDeviceID)）向系统确认旧会话还在不在，0x4304 回来才算收干净")
             }
@@ -375,6 +382,7 @@ final class SameDeviceProbe: @unchecked Sendable {
         do {
             // Use transport type 2 for a Wi-Fi accessory connection.
             try transport.start(withIdentifier: activeDeviceID, transportType: 2)
+            CarPlayTimeline.mark("建端点完成（身份 #\(identityRotation)）", log: log)
             stage("已创建本机配件端点（传输类型 2，第 \(attemptIndex + 1)/\(maxAttempts) 次 · 身份 #\(identityRotation) · \(activeDeviceID)），正在建立 iAP2", step: .linking)
             try transport.send(IAP2Packet.presence)
             queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
@@ -732,16 +740,23 @@ final class SameDeviceProbe: @unchecked Sendable {
         }
         // 沿用旧端点时先问一句「旧会话还在吗」：0x4304 回来才算真的收干净，
         // 这一轮可以直接用同一端点重新发 0x4301，不用再回炉重建一整轮。
-        log("沿用旧端点：先发 0x4303 确认上次会话是否还挂在系统里（最多等 5 s 的 0x4304）")
-        requestSessionStop(timeout: 5.0, repeats: true) { [weak self] acked in
+        log("沿用旧端点：先发 0x4303 确认上次会话是否还挂在系统里（最多等 2.5 s 的 0x4304）")
+        CarPlayTimeline.mark("接旧账：发 0x4303", log: log)
+        // 2.1.34：唯一一处相对 2.1.33 的改动，只为验证「等多久」这一个变量。
+        // 15:08 日志：两次实车都是等满 5.33 s 也没等到 0x4304，而 0x4301 一发 94 ms 就回了控制连接，
+        // 说明这段等待对 iOS 没有任何约束力。先砍到 2.5 s（0.9 s 仍补发一次 0x4303），
+        // 2.1.31 当时砍的正是这个数，但那一版还同时改了另外三处，责任分不清；这次只动它。
+        requestSessionStop(timeout: 2.5, repeats: true) { [weak self] acked in
             guard let self else { return }
             self.queue.async {
                 guard self.active else { return }
                 if acked {
                     CarPlayRecoveryLedger.markStopAcked()
                     self.log("旧会话已结束（0x4304）：同一端点重新发起 CarPlay，不再换身份")
+                    CarPlayTimeline.mark("接旧账：0x4304 已回", log: self.log)
                 } else {
-                    self.log("旧端点没有可收尾的会话（0x4304 未到）：旧账对不上，按正常轮换换身份重建")
+                    self.log("旧端点没有可收尾的会话（0x4304 未到）：不换身份，继续用端点 #\(self.identityRotation) 发起 CarPlay——iOS 的会话缓存按端点记，换新端点反而丢掉唯一可能认账的那条")
+                    CarPlayTimeline.mark("接旧账：等满 2.5 s 没有 0x4304", log: self.log)
                 }
                 do { try self.startCarPlayRequests(configuration) }
                 catch { self.finish("会话请求失败：\(error)") }
@@ -752,6 +767,7 @@ final class SameDeviceProbe: @unchecked Sendable {
     private func startCarPlayRequests(_ configuration: ReceiverConfiguration) throws {
         guard !requested else { return }
         reusingPreviousIdentity = false
+        CarPlayTimeline.mark("发 0x4301（身份 #\(identityRotation)）", log: log)
         try requestSession(configuration)
         if expectsLocalControl {
             let run = generation

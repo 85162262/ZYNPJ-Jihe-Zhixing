@@ -192,6 +192,8 @@ final class ZeehoOutput {
         private var decodedFrameCount = 0
         private var lastDecodedUptime: Double?
         private var lastDecodeLog = -Double.infinity
+        /// 2.1.31：连续解码失败计数，用来区分「偶发坏帧」和「VideoToolbox 会话真的挂了」。
+        private var decodeFailureStreak = 0
 
         init(queue: DispatchQueue, label: String, onLog: @escaping (String) -> Void, requestKeyframe: (() -> Void)?) {
             self.queue = queue
@@ -408,21 +410,26 @@ final class ZeehoOutput {
                 }
                 if let error { throw error }
                 if let image {
-                    let isFirst = lock.withLock { () -> Bool in
+                    let (isFirst, streakBefore) = lock.withLock { () -> (Bool, Int) in
                         latest = image
                         decodedFrameCount += 1
                         lastDecodedUptime = ProcessInfo.processInfo.systemUptime
                         if keyframe && data.count >= 1024 {
                             warmedSubstantiveFrame = true
                         }
+                        let streak = decodeFailureStreak
+                        decodeFailureStreak = 0
                         if !reportedFirstDecode {
                             reportedFirstDecode = true
-                            return true
+                            return (true, streak)
                         }
-                        return false
+                        return (false, streak)
                     }
                     if isFirst {
                         onLog("\(label)首帧解码成功：\(CVPixelBufferGetWidth(image))×\(CVPixelBufferGetHeight(image))")
+                    }
+                    if streakBefore > 0 {
+                        onLog("\(label)解码器已恢复（此前连续失败 \(streakBefore) 次）")
                     }
                 }
             } catch {
@@ -432,6 +439,7 @@ final class ZeehoOutput {
                     decoded = nil
                     decodeError = nil
                     waitingForIDR = true
+                    decodeFailureStreak += 1
                     let now = ProcessInfo.processInfo.systemUptime
                     if didCreateDecoder || now - decoderCreatedAt < 0.25 {
                         lastDecoderCreateFailure = now
@@ -443,7 +451,8 @@ final class ZeehoOutput {
                     return false
                 }
                 if shouldLog {
-                    onLog("\(label)解码恢复：\(error.localizedDescription)")
+                    let streak = lock.withLock { decodeFailureStreak }
+                    onLog("\(label)解码恢复：\(error.localizedDescription)（连续第 \(streak) 次，已重建解码器并请求关键帧）")
                 }
                 requestKeyframe?()
             }

@@ -152,6 +152,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var hotspotEntitlementUnavailable = false
     /// 2.1.30：本次启动里用户已经取消过「加入热点」弹窗，就不再重复弹。
     private var hotspotJoinDenied = false
+    /// 2.1.31：宽限期计数的版本号；每次重新触发都 +1，作废掉上一轮还没跑完的轮询。
+    private var hotspotJoinToken = 0
     private var disconnectWatchdog: DispatchSourceTimer?
     private var wifiDisconnectedSince: TimeInterval?
     private var autoStopBadgeText: String?
@@ -1711,8 +1713,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         guard !hotspotEntitlementUnavailable else { return }
-        // 2.1.30：已经落在极核网段就别再弹「加入热点」——系统弹窗会把前台抢走，
-        // 顺手打断正在跑的事件通道（09:00 那条夜间模式 408 就是这时候丢的）。
         if let ip = ReceiverConfiguration.localIPv4Address(inSameSubnet24As: zeehoTargetAddress) {
             log("已在极核网段（本机 \(ip)），跳过自动加入热点")
             return
@@ -1721,6 +1721,34 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             log("本次启动你已取消过加入热点，不再重复弹窗；媒体走本机回环不受影响")
             return
         }
+        // 2.1.31：先确认，再决定弹不弹。蓝牙刚连上那一瞬 en0 往往还没拿到地址，
+        // 单次采样必然判「不在网段」——09:53:07 就是这么弹的，2 s 后系统自己就连上了
+        // （09:53:09 本机已在 192.168.0.50 监听、10922 回连成功），弹窗纯属抢前台。
+        // 统一给 3 s 宽限（6 × 0.5 s）：既覆盖「en0 还没地址」，也覆盖「从别的 Wi-Fi 切过来」。
+        hotspotJoinToken += 1
+        let token = hotspotJoinToken
+        waitForZeehoNetworkQuietly(token: token, ticksLeft: 6)
+    }
+
+    /// 宽限期内每 0.5 s 复查一次本机地址：一旦落进极核网段就静默收手，绝不弹窗。
+    private func waitForZeehoNetworkQuietly(token: Int, ticksLeft: Int) {
+        guard token == hotspotJoinToken, !hotspotJoinDenied, waitingForNetwork else { return }
+        if let ip = ReceiverConfiguration.localIPv4Address(inSameSubnet24As: zeehoTargetAddress) {
+            log("系统已自动连上极核网段（本机 \(ip)），无需加入热点（未弹窗）")
+            return
+        }
+        guard ticksLeft > 0 else {
+            applyHotspotJoin()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.waitForZeehoNetworkQuietly(token: token, ticksLeft: ticksLeft - 1)
+        }
+    }
+
+    /// 宽限期过了确实还没进网段，才向系统发起加入热点（这一步会弹系统弹窗）。
+    private func applyHotspotJoin() {
+        guard waitingForNetwork, !hotspotJoinDenied, !hotspotEntitlementUnavailable else { return }
         let ssid = (ssidField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ssid.isEmpty else { return }
         let isOpen = openNetworkSwitch.isOn
@@ -1729,23 +1757,38 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let matched = WiFiPresetStore.presets().first { $0.ssid == ssid }
         let preset = matched ?? WiFiPreset(ssid: ssid, channel: 36, isOpen: isOpen)
         let config = hotspotConfiguration(for: preset, password: password)
-        log("当前尚未进入极核 Wi-Fi 网段，尝试自动切换至「\(ssid)」…")
+        let wifiIP = ReceiverConfiguration.wifiIPv4Address() ?? "无 Wi-Fi 地址"
+        log("宽限期已过仍未进入极核 Wi-Fi 网段（本机 \(wifiIP)），尝试自动切换至「\(ssid)」…")
         NEHotspotConfigurationManager.shared.apply(config) { [weak self] error in
             guard let self else { return }
             DispatchQueue.main.async {
                 if let error {
                     if let nsError = error as NSError?,
                        nsError.domain == NEHotspotConfigurationErrorDomain,
-                       let code = NEHotspotConfigurationError(rawValue: nsError.code),
-                       code == .systemConfiguration || code == .systemDenied {
-                        self.hotspotEntitlementUnavailable = true
+                       let code = NEHotspotConfigurationError(rawValue: nsError.code) {
+                        switch code {
+                        case .alreadyAssociated:
+                            // 系统说「已经在这个网络上」——这正是我们要的结果，不算失败，也不再提示。
+                            if let ip = ReceiverConfiguration.localIPv4Address(inSameSubnet24As: self.zeehoTargetAddress) {
+                                self.log("系统已在「\(ssid)」上（本机 \(ip)），无需加入热点")
+                            } else {
+                                self.log("系统已在「\(ssid)」上，等待 DHCP 分配极核网段地址…")
+                            }
+                            return
+                        case .systemConfiguration, .systemDenied:
+                            self.hotspotEntitlementUnavailable = true
+                        case .userDenied:
+                            self.hotspotJoinDenied = true
+                        default:
+                            break
+                        }
                     }
-                    if let nsError = error as NSError?,
-                       nsError.domain == NEHotspotConfigurationErrorDomain,
-                       NEHotspotConfigurationError(rawValue: nsError.code) == .userDenied {
-                        self.hotspotJoinDenied = true
+                    if self.hotspotJoinDenied,
+                       let ip = ReceiverConfiguration.localIPv4Address(inSameSubnet24As: self.zeehoTargetAddress) {
+                        self.log("自动切网被取消，但本机已在极核网段（\(ip)），媒体与投屏不受影响")
+                    } else {
+                        self.log("自动切网未完成：\(Self.hotspotErrorDescription(error))")
                     }
-                    self.log("自动切网未完成：\(Self.hotspotErrorDescription(error))")
                 } else {
                     self.log("已向系统发起热点加入请求：\(ssid)")
                 }
@@ -2379,6 +2422,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let canContinueInCurrentState = autoTriggered || UIApplication.shared.applicationState == .active
                 if let address, address == candidate, canContinueInCurrentState {
                     self.waitingForNetwork = false
+                    // 已经连上了：作废还没跑完的宽限轮询，别再弹窗
+                    self.hotspotJoinToken += 1
                     self.setEditing(true)
                     self.restartingAutomatically = self.networkRestartCount > 0
                     self.startSession(autoTriggered: autoTriggered, triggerReason: triggerReason)

@@ -339,6 +339,9 @@ final class CarPlayMediaSession {
                             }
                         } else if label == "changeModes:takeTurnByTurn" {
                             self.onLog?("iPhone 已确认导航接管（changeModes TurnByTurn 200 OK）")
+                        } else if label == "夜间模式" {
+                            let seqDesc = request.headers["cseq"] ?? sentCSeq.map { String($0) } ?? "?"
+                            self.onLog?("夜间模式 已确认（200，CSeq \(seqDesc)）")
                         }
                     } else {
                         let echoed = request.headers["cseq"]
@@ -346,8 +349,12 @@ final class CarPlayMediaSession {
                         let note = (echoed == nil && sentCSeq != nil) ? "（应答未带 CSeq，按发送序号匹配）" : ""
                         if let label {
                             self.onLog?("iPhone 拒绝了事件命令（\(label)，状态 \(request.target)，CSeq \(cseqDesc)\(note)）")
-                            if request.target == "408" || request.target == "503", retriesLeft > 0, let retryBody {
-                                self.retryCommand(body: retryBody, label: label)
+                            if request.target == "408" || request.target == "503" {
+                                if retriesLeft > 0, let retryBody {
+                                    self.retryCommand(body: retryBody, label: label)
+                                } else {
+                                    self.onLog?("\(label) 补发后仍被 \(request.target)，本次放弃（不影响媒体与控制）")
+                                }
                             }
                         } else {
                             self.onLog?("iPhone 拒绝了事件命令（状态 \(request.target)，CSeq \(cseqDesc)\(note)）")
@@ -383,7 +390,12 @@ final class CarPlayMediaSession {
             self?.onLog?("事件通道已关闭")
         }
         connection.start()
-        flushNightMode()
+        // 2.1.31：事件通道刚连上这一秒，iOS 正在收 SETUP/RECORD、切前后台，外观命令挤在这时候
+        // 必吃 408（09:55 日志：09:53:15 发出、09:53:20 才回 408）。先等 1.2 s，错开会话建立高峰。
+        queue.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.hasEventChannel else { return }
+            self.flushNightMode()
+        }
         flushPendingAltUI()
         queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self, self.isAltScreenNegotiated, self.hasEventChannel,

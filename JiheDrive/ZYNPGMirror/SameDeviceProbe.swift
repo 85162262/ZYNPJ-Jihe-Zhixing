@@ -732,8 +732,10 @@ final class SameDeviceProbe: @unchecked Sendable {
         }
         // 沿用旧端点时先问一句「旧会话还在吗」：0x4304 回来才算真的收干净，
         // 这一轮可以直接用同一端点重新发 0x4301，不用再回炉重建一整轮。
-        log("沿用旧端点：先发 0x4303 确认上次会话是否还挂在系统里（最多等 5 s 的 0x4304）")
-        requestSessionStop(timeout: 5.0, repeats: true) { [weak self] acked in
+        log("沿用旧端点：先发 0x4303 确认上次会话是否还挂在系统里（最多等 2.5 s 的 0x4304）")
+        // 2.1.31：8 次实测里 0x4304 要么立刻到、要么永远不来，等 5 s 纯属白等，
+        // 把它压到 2.5 s（0.9 s 仍会补发一次 0x4303），冷启动少花 2.5 s。
+        requestSessionStop(timeout: 2.5, repeats: true) { [weak self] acked in
             guard let self else { return }
             self.queue.async {
                 guard self.active else { return }

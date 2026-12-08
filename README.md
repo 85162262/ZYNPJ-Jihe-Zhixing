@@ -1,4 +1,4 @@
-# ZYNPJ 极核智行 · 2.1.35（60 FPS 实验档）
+# ZYNPJ 极核智行 · 2.1.36（红果核心自愈）
 
 极核（ZEEHO）AE5i Pro 车主的自用 iOS 客户端。外壳沿用阿龙 `along-zhuan-yong` 的四 Tab，第二页整体替换为 ZYNPG 的同机 CarPlay 接收与极核仪表推流，保留 BMS 电池页，并把红果 Go 核心静态链接进主二进制。
 
@@ -12,8 +12,8 @@
 
 | 项目 | 内容 |
 |---|---|
-| 当前版本 | **2.1.35 (build 42) · 实验** |
-| 安装包 | [Releases · v2.1.35](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.35) |
+| 当前版本 | **2.1.36 (build 43) · 红果修复** |
+| 安装包 | [Releases · v2.1.36](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.36) |
 | IPA | `ZYNPJ-Jihe-v2-unsigned.ipa` |
 | 大小 | 16,796,426 字节 |
 | SHA-256 | `4E49A8E14890247738289A449B69C7713CB7682A27588F06A561E31386B57FE5` |
@@ -66,7 +66,11 @@ IPA 为无签名包，需要 TrollStore、Sideloadly、AltStore 等工具自签�
 
 ## 更新日志
 
-### 2.1.35（build 42，2026-12-08，当前 Latest）
+### 2.1.36（build 43，2026-12-08，当前 Latest）
+
+红果（应用市场）在 2.1.35 上「核心运行中但连不上」：`Serve` 提前返回后 listener 被关、Swift 仍拿旧端口，所有请求 -1004（Foundation 显示为「无法连接服务器。」，二进制里查不到这句）。本版四层一起修：Go 监督循环原端口重绑 + core.log 落盘；桥接启动 TCP 探测、失败 Stop 重开、15 s 看门狗、fd 上限抬到 1024；请求层禁代理、-1004 自愈重试一次、错误带 code；日志补端口探测与 NSError domain/code。只动红果链路，投屏/帧率/接旧账/副屏 111 未动。构建 run `48024410989`，16,809,435 B，`check-2.1.36` PASS（6 符号 + 13 文案）。
+
+### 2.1.35（build 42）
 
 「投屏帧率」恢复 `60 / 30 / 25 / 20` 四档；选中 60 先弹确认框（写明采集、解码、重编码翻倍，2.1.22 在该档出过锁屏关 10922 与 VT 堆损坏），点「仍然使用」才生效、点「退回 30 FPS」就地回退；60 档同时把 CarPlay 主屏请求抬到 60（`config.maxFPS = min(60, max(30, fps))`），否则只是重复编码同一批 30 FPS 帧。默认仍 30，锁屏 15 / 低电 30 / 热压力 25 的降档不变。构建 run `48011653799`，16,796,426 B，`check-2.1.35` PASS（19 符号 + 28 文案）。
 

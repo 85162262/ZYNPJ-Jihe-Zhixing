@@ -207,6 +207,10 @@ final class SameDeviceProbe: @unchecked Sendable {
     /// 用来区分「iAP2 没认证过去」和「iAP2 好了但监听器/控制连接没起来」。
     var diagnosticProvider: (() -> String)?
 
+    /// 2.1.28：方案第 5 步——重建 iAP2 之前，先让上层确认 RTSP 控制监听还在；
+    /// 已经挂掉就就地重建，回调带回可用端口（nil = 没有监听器，按原端口继续）。
+    var onRefreshListener: ((@escaping (UInt16?) -> Void) -> Void)?
+
     deinit { transport.stop() }
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true) {
@@ -364,9 +368,47 @@ final class SameDeviceProbe: @unchecked Sendable {
         generation = token
         requestSessionStop(timeout: plan.stopTimeout, repeats: true) { [weak self] acked in
             guard let self, self.active, self.teardownToken == token else { return }
-            self.teardownToken = nil
-            self.log(acked ? "系统已确认旧会话结束，立即重建配件端点" : "仍未收到 0x4304，按未确认处理并重建配件端点（台账保留脏标记）")
-            self.beginAttempt()
+            self.log(acked ? "系统已确认旧会话结束" : "仍未收到 0x4304，按未确认处理")
+            self.rebuildListener(token: token)
+        }
+    }
+
+    /// 2.1.28：方案第 5 步——先确认 RTSP 控制监听还在，再重建 iAP2 会话。
+    /// 监听器已经挂掉时上层会就地重新监听并回传新端口，0x4301 跟着换端口。
+    private func rebuildListener(token: UUID) {
+        guard let refresh = onRefreshListener else {
+            beginAttemptAfterRebuild(token: token)
+            return
+        }
+        refresh { [weak self] port in
+            guard let self else { return }
+            self.queue.async {
+                guard self.active, self.teardownToken == token else { return }
+                self.applyListenerPort(port)
+                self.beginAttemptAfterRebuild(token: token)
+            }
+        }
+        // 兜底：3 秒没回音就按原端口继续，别让重建卡死在监听器上。
+        queue.asyncAfter(deadline: .now() + 3.2) { [weak self] in
+            guard let self, self.active, self.teardownToken == token else { return }
+            self.log("RTSP 监听器重建没有回音，按原端口继续重建 iAP2")
+            self.beginAttemptAfterRebuild(token: token)
+        }
+    }
+
+    private func beginAttemptAfterRebuild(token: UUID) {
+        guard active, teardownToken == token else { return }
+        teardownToken = nil
+        beginAttempt()
+    }
+
+    /// 监听器重建后端口可能变了，0x4301 必须用新端口。
+    private func applyListenerPort(_ port: UInt16?) {
+        guard let port, port != 0, var config = configuration else { return }
+        if config.port != port {
+            config.port = port
+            self.configuration = config
+            log("RTSP 监听器重建后端口变为 \(port)，后续 0x4301 改用新端口")
         }
     }
 

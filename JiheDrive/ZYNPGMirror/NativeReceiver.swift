@@ -8,6 +8,9 @@ final class NativeReceiver {
     private var listener: NWListener?
     /// 2.1.27：控制连接超时诊断要能说出「监听器到底就绪没有」，所以把 NWListener 的状态留一份文本快照。
     private var listenerPhase = "未创建"
+    /// 2.1.28：CarPlay 会话重建时要能就地拉起已经挂掉的 RTSP 监听，所以留一份最近一次的启动参数。
+    private var lastConfiguration: ReceiverConfiguration?
+    private var lastIdentity: AccessoryIdentity?
     private var connections: [UUID: NWConnection] = [:]
     private var sessions: [UUID: SessionState] = [:]
     private var reportedVideoStarted = false
@@ -132,6 +135,8 @@ final class NativeReceiver {
         let listening = onListening
         queue.async { [weak self] in
             guard let self else { return }
+            self.lastConfiguration = configuration
+            self.lastIdentity = identity
             self.stopOnQueue()
             self.startZeehoOutput(configuration)
             // 真机模式才会建立 RTSP 监听并走 MFi / iAP2 配件认证。
@@ -275,6 +280,34 @@ final class NativeReceiver {
             text += " · 控制连接=\(connections.count) · 会话=\(sessions.count)"
             text += " · 媒体链路=\(activeMedia != nil ? "在" : "无")"
             return text
+        }
+    }
+
+    /// 2.1.28：把方案里「重新建立 RTSP 控制监听」做成可调用的一次操作。
+    /// 监听器还活着就回传当前端口；已经 failed / 被取消 / 从未就绪，就地重建监听并回传新端口。
+    /// 回调在主线程，port = nil 表示没法重建（例如模拟器模式没有监听器）。
+    func refreshListenerIfNeeded(completion: @escaping (UInt16?) -> Void) {
+        queue.async { [weak self] in
+            guard let self else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            if self.listenerPhase == "就绪", let listener = self.listener, let port = listener.port?.rawValue {
+                DispatchQueue.main.async { completion(port) }
+                return
+            }
+            guard let configuration = self.lastConfiguration, let identity = self.lastIdentity else {
+                self.log("没有可用的启动参数，无法重建 RTSP 监听器")
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            self.log("CarPlay 会话重建：RTSP 监听器当前状态「\(self.listenerPhase)」，就地重新监听")
+            self.generation = UUID()
+            self.listener?.cancel()
+            self.listener = nil
+            self.listenerPhase = "重建中"
+            let ready: (UInt16) -> Void = { port in completion(port) }
+            self.listen(configuration: configuration, identity: identity, port: configuration.port, onReady: ready)
         }
     }
 

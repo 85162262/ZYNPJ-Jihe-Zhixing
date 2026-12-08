@@ -882,6 +882,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self else { return "接收器已释放" }
             return self.receiver.listenerSnapshot()
         }
+        // 2.1.28：重建 iAP2 之前先确认 RTSP 控制监听还在，挂掉了就地重建。
+        sameDevice.onRefreshListener = { [weak self] completion in
+            guard let self else { completion(nil); return }
+            self.log("CarPlay 会话重建：确认 RTSP 控制监听")
+            self.receiver.refreshListenerIfNeeded { port in completion(port) }
+        }
         sameDevice.onFinished = { [weak self] message in
             guard let self, !LANSimulator.isActive else { return }
             let failedIdx = self.probeStep.rawValue >= SameDeviceProbe.Step.identified.rawValue ? 2 : 1
@@ -2869,6 +2875,45 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     @objc private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
 
+    /// 2.1.28：方案第三节要的那份 CarPlay 握手日志，一次生成完整文本：
+    /// iAP2 链路 / 认证 / 识别 / 0x4300·4302·4303·4304 / 会话请求 / 控制连接 /
+    /// RTSP 监听器 / 会话启动超时，全部在运行日志里，再补上台账与监听器快照。
+    private func carPlayDiagnosticsText() -> String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        let device = UIDevice.current
+        var out: [String] = []
+        out.append("ZYNPJ 极核智行 · CarPlay 诊断报告")
+        out.append("生成时间：\(Self.logTimeFormatter.string(from: Date()))（Asia/Shanghai）")
+        out.append("版本：\(version) / build \(build)")
+        out.append("系统：\(device.systemName) \(device.systemVersion) · \(device.model)")
+        out.append("连接阶段：\(probeStep) · 顶栏状态：\(statusLabel.text ?? "-")")
+        out.append("恢复台账：\(CarPlayRecoveryLedger.load().summary)")
+        out.append("RTSP：\(receiver.listenerSnapshot())")
+        out.append("")
+        out.append("--- 最近 \(lines.count) 条运行日志（新→旧按时间正序）---")
+        out.append(contentsOf: lines)
+        return out.joined(separator: "\n")
+    }
+
+    @objc private func exportCarPlayDiagnostics() {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let name = "ZYNPJ-CarPlay-\(formatter.string(from: Date())).txt"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try carPlayDiagnosticsText().write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            alert("导出失败", error.localizedDescription)
+            return
+        }
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        activity.popoverPresentationController?.sourceView = (settingsNavigation ?? self).view
+        activity.popoverPresentationController?.sourceRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        (settingsNavigation ?? self).present(activity, animated: true)
+    }
+
     @objc private func clearLog() {
         lines.removeAll()
         pendingLogRefresh = false
@@ -3818,7 +3863,10 @@ extension ReceiverViewController {
         let controller = page("运行日志") { [unowned self] in
             [
                 SettingsSection(footer: "最近 200 条，不含 Wi-Fi 密码和 MFi 私钥。", [.view(logView)]),
-                SettingsSection([
+                SettingsSection(footer: "诊断报告含版本、恢复台账、RTSP 监听器状态和最近 200 条日志，可直接分享成 txt。", [
+                    .action("导出 CarPlay 诊断报告", icon: ("square.and.arrow.up", .systemPurple)) { [unowned self] in
+                        self.exportCarPlayDiagnostics()
+                    },
                     .action("复制日志", icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
                         self.copyLog()
                         self.alert("已复制", "日志已复制到剪贴板。")

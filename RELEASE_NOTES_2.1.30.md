@@ -77,3 +77,9 @@ python3 check-2.1.30.py ZYNPJ-Jihe-v2-unsigned.ipa
 
 回滚：`git revert <2.1.30 提交>`。只想退掉 Wi-Fi 那段，删掉
 `triggerSilentHotspotJoinIfConfigured()` 开头的两个 guard 即可，事件命令重试可单独保留。
+
+## 六、构建信息
+
+- 代码提交 `a1b8f02`（另 `3570413` 修 `sendCommand` catch 里 `seq` 作用域编译错误）
+- CI run `47960933173`
+- IPA 16,793,761 B，SHA-256 `AE2E3D8E76174E947DB29769E636869E8C42CA5CC3E0A854C92CBC9CB926263E`

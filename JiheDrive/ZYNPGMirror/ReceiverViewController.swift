@@ -150,6 +150,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var detectedCurrentSSID: String?
     private var lastObservedWiFiIP: String?
     private var hotspotEntitlementUnavailable = false
+    /// 2.1.30：本次启动里用户已经取消过「加入热点」弹窗，就不再重复弹。
+    private var hotspotJoinDenied = false
     private var disconnectWatchdog: DispatchSourceTimer?
     private var wifiDisconnectedSince: TimeInterval?
     private var autoStopBadgeText: String?
@@ -1709,6 +1711,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         guard !hotspotEntitlementUnavailable else { return }
+        // 2.1.30：已经落在极核网段就别再弹「加入热点」——系统弹窗会把前台抢走，
+        // 顺手打断正在跑的事件通道（09:00 那条夜间模式 408 就是这时候丢的）。
+        if let ip = ReceiverConfiguration.localIPv4Address(inSameSubnet24As: zeehoTargetAddress) {
+            log("已在极核网段（本机 \(ip)），跳过自动加入热点")
+            return
+        }
+        if hotspotJoinDenied {
+            log("本次启动你已取消过加入热点，不再重复弹窗；媒体走本机回环不受影响")
+            return
+        }
         let ssid = (ssidField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ssid.isEmpty else { return }
         let isOpen = openNetworkSwitch.isOn
@@ -1727,6 +1739,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                        let code = NEHotspotConfigurationError(rawValue: nsError.code),
                        code == .systemConfiguration || code == .systemDenied {
                         self.hotspotEntitlementUnavailable = true
+                    }
+                    if let nsError = error as NSError?,
+                       nsError.domain == NEHotspotConfigurationErrorDomain,
+                       NEHotspotConfigurationError(rawValue: nsError.code) == .userDenied {
+                        self.hotspotJoinDenied = true
                     }
                     self.log("自动切网未完成：\(Self.hotspotErrorDescription(error))")
                 } else {
@@ -2333,6 +2350,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func waitForLocalNetwork(autoTriggered: Bool = false, triggerReason: String? = nil) {
         waitingForNetwork = true
+        hotspotJoinDenied = false
         lastAutoWakeTimeoutAt = nil
         lastAutoWakeTriggerReason = nil
         setEditing(false)

@@ -99,10 +99,15 @@ enum CarPlayInfo {
             displays.append(altDisplay)
             extendedFeatures.append("altScreen")
         }
+        // 低功耗保活：声明 true 后 iPhone 锁屏时用低功耗 keep-alive 维持会话，而不是直接
+        // 把 CarPlay 拆掉。2.0.0 的入站 SETUP 里带 keepAliveLowPower（锁屏不断），
+        // 2.1.x 的 SETUP 里没有这个键（锁屏即断），差别就出在这个声明上。
+        // 想回到旧行为做对照，可 defaults write <bundle id> carPlayKeepAliveLowPower -bool NO。
+        let lowPowerKeepAlive = UserDefaults.standard.object(forKey: "carPlayKeepAliveLowPower") as? Bool ?? true
         var info: [String: Any] = ["sourceVersion": "509.11", "features": NSNumber(value: features(audio: true)), "statusFlags": 4,
             "model": "ZYNPG_JH1,1", "manufacturer": "ZYNPG_JH", "deviceID": config.deviceID,
             "bluetoothIDs": [config.deviceID], "name": config.name, "rightHandDrive": config.rightHandDrive,
-            "keepAliveLowPower": false, "keepAliveSendStatsAsBody": false, "modes": modes,
+            "keepAliveLowPower": lowPowerKeepAlive, "keepAliveSendStatsAsBody": false, "modes": modes,
             "extendedFeatures": extendedFeatures,
             "displays": displays, "hidDevices": hidDevices]
         if config.altScreenEnabled { info["altScreenSuggestUIURLs"] = altScreenSuggestUIURLs }

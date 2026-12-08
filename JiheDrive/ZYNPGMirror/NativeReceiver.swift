@@ -6,6 +6,11 @@ import Network
 final class NativeReceiver {
     private let queue = DispatchQueue(label: "local.zynpg.jh.receiver")
     private var listener: NWListener?
+    /// 2.1.27：控制连接超时诊断要能说出「监听器到底就绪没有」，所以把 NWListener 的状态留一份文本快照。
+    private var listenerPhase = "未创建"
+    /// 2.1.28：CarPlay 会话重建时要能就地拉起已经挂掉的 RTSP 监听，所以留一份最近一次的启动参数。
+    private var lastConfiguration: ReceiverConfiguration?
+    private var lastIdentity: AccessoryIdentity?
     private var connections: [UUID: NWConnection] = [:]
     private var sessions: [UUID: SessionState] = [:]
     private var reportedVideoStarted = false
@@ -130,6 +135,8 @@ final class NativeReceiver {
         let listening = onListening
         queue.async { [weak self] in
             guard let self else { return }
+            self.lastConfiguration = configuration
+            self.lastIdentity = identity
             self.stopOnQueue()
             self.startZeehoOutput(configuration)
             // 真机模式才会建立 RTSP 监听并走 MFi / iAP2 配件认证。
@@ -179,6 +186,16 @@ final class NativeReceiver {
         log("无本机渲染模式：请求 \(configuration.width)×\(configuration.height) @ \(configuration.maxFPS) FPS \(configuration.videoCodec.displayName)（极核 \(configuration.zeehoFPS) FPS）；音频走 iPhone/蓝牙")
     }
 
+    /// 锁屏 / 前后台切换：通知推流引擎。hard=true 才会拆掉 VideoToolbox 会话重建。
+    func noteAppPhase(_ phase: ZeehoOutput.AppPhase, hard: Bool = false) {
+        zeeho.noteAppPhase(phase, hard: hard)
+    }
+
+    /// 2.1.22：运行期改推流帧率，锁屏/后台降到 15 FPS。
+    func setTargetFPS(_ fps: Int) {
+        zeeho.setTargetFPS(fps)
+    }
+
     private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
         let generation = self.generation
         do {
@@ -191,9 +208,11 @@ final class NativeReceiver {
                 switch state {
                 case .ready:
                     guard let actualPort = candidate.port?.rawValue else { self.fail("监听器未获得端口"); return }
+                    self.listenerPhase = "就绪"
                     self.log("原生 RTSP 监听器已在端口 \(actualPort) 就绪")
                     DispatchQueue.main.async { onReady?(actualPort) }
                 case .failed(let error):
+                    self.listenerPhase = "失败：\(error.localizedDescription)"
                     if port != nil, case .posix(.EADDRINUSE) = error {
                         self.log("端口 \(port!) 已被占用，正在申请可用端口")
                         candidate.cancel(); self.listener = nil
@@ -202,6 +221,10 @@ final class NativeReceiver {
                         self.log("监听器在会话运行期间失效（已保留当前 CarPlay 连接）：\(error.localizedDescription)")
                         candidate.cancel(); self.listener = nil
                     } else { self.fail("监听器失败：\(error.localizedDescription)") }
+                case .waiting(let error):
+                    self.listenerPhase = "等待网络：\(error.localizedDescription)"
+                case .cancelled:
+                    self.listenerPhase = "已取消"
                 default: break
                 }
             }
@@ -219,7 +242,13 @@ final class NativeReceiver {
                         self.log("收到控制连接")
                         DispatchQueue.main.async { [weak self] in self?.onControlConnected?() }
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
-                    case .failed, .cancelled:
+                    case .failed(let error):
+                        self.log("CarPlay 控制连接异常断开：\(error.debugDescription)（\(state.media != nil ? "会话进行中" : "会话尚未建立")）")
+                        state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id)
+                    case .cancelled:
+                        // iOS 侧主动收掉 7000 控制连接时只给 .cancelled，没有原因码。
+                        // 锁屏后出现这条，基本就是系统把 CarPlay 会话结束了。
+                        self.log("CarPlay 控制连接已关闭（\(state.media != nil ? "iOS 主动结束会话，常见于锁屏/息屏" : "会话未建立")）")
                         state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id)
                     default: break
                     }
@@ -241,6 +270,75 @@ final class NativeReceiver {
     }
 
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
+
+    /// 2.1.27：控制连接超时诊断快照。用来分辨「iAP2 没走通」还是「iAP2 通了、但 RTSP 监听器/控制连接没起来」。
+    /// 状态都归 receiver 队列管，调用方在 probe 队列，所以同步取一次快照。
+    func listenerSnapshot() -> String {
+        queue.sync {
+            var text = "RTSP 监听器=\(listenerPhase)"
+            if let port = listener?.port?.rawValue { text += "(端口 \(port))" }
+            text += " · 控制连接=\(connections.count) · 会话=\(sessions.count)"
+            text += " · 媒体链路=\(activeMedia != nil ? "在" : "无")"
+            return text
+        }
+    }
+
+    /// 2.1.28：把方案里「重新建立 RTSP 控制监听」做成可调用的一次操作。
+    /// 监听器还活着就回传当前端口；已经 failed / 被取消 / 从未就绪，就地重建监听并回传新端口。
+    /// 回调在主线程，port = nil 表示没法重建（例如模拟器模式没有监听器）。
+    func refreshListenerIfNeeded(completion: @escaping (UInt16?) -> Void) {
+        queue.async { [weak self] in
+            guard let self else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            if self.listenerPhase == "就绪", let listener = self.listener, let port = listener.port?.rawValue {
+                DispatchQueue.main.async { completion(port) }
+                return
+            }
+            guard let configuration = self.lastConfiguration, let identity = self.lastIdentity else {
+                self.log("没有可用的启动参数，无法重建 RTSP 监听器")
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            self.log("CarPlay 会话重建：RTSP 监听器当前状态「\(self.listenerPhase)」，就地重新监听")
+            self.generation = UUID()
+            self.listener?.cancel()
+            self.listener = nil
+            self.listenerPhase = "重建中"
+            let ready: (UInt16) -> Void = { port in completion(port) }
+            self.listen(configuration: configuration, identity: identity, port: configuration.port, onReady: ready)
+        }
+    }
+
+    /// 2.1.29：监听器自连测试——从本进程连一次 127.0.0.1:端口。
+    /// 成功说明监听器确实在 accept，「iOS 不拨号」就与我们的 RTSP 无关；
+    /// 失败说明监听器只是 bind 了某个接口或根本没在听，先把这一层修掉。
+    func probeLoopback(completion: @escaping (Bool) -> Void) {
+        queue.async { [weak self] in
+            guard let self, let port = self.listener?.port else {
+                DispatchQueue.main.async { completion(false) }
+                return
+            }
+            let connection = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+            var settled = false
+            let settle: (Bool) -> Void = { ok in
+                guard !settled else { return }
+                settled = true
+                connection.cancel()
+                DispatchQueue.main.async { completion(ok) }
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready: settle(true)
+                case .failed, .cancelled: settle(false)
+                default: break
+                }
+            }
+            connection.start(queue: self.queue)
+            self.queue.asyncAfter(deadline: .now() + 2.0) { settle(false) }
+        }
+    }
 
     func requestStopNavigation(reason: String, completion: (() -> Void)? = nil) {
         queue.async { [weak self] in
@@ -519,7 +617,7 @@ final class NativeReceiver {
     }
 
     private func stopOnQueue() {
-        generation = UUID(); listener?.cancel(); listener = nil
+        generation = UUID(); listener?.cancel(); listener = nil; listenerPhase = "已关闭"
         reportedVideoStarted = false
         zeeho.stop()
         DispatchQueue.main.async { [weak self] in self?.onZeehoPhase?(.idle) }
@@ -742,6 +840,7 @@ final class NativeReceiver {
             if let teardownSummary = Self.summarizePlistDict(request.body) {
                 log("TEARDOWN 内容：\(teardownSummary)")
             }
+            log("收到 TEARDOWN：iOS 正在主动结束 CarPlay 视频流")
             if try state.media?.teardown(request.body) == true { state.media = nil }
             return RTSPResponse()
         default:

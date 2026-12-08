@@ -10,9 +10,26 @@ struct ReceiverConfiguration {
     var port: UInt16 = 7000
     var width = 1024
     var height = 600
-    var maxFPS = 60
+    /// CarPlay 主屏按 30 FPS 请求，iPhone 侧采集/编码量直接减半。
+    /// 2.1.9 首次实测无 7000 连接，重启 iPhone 后同一份 30 FPS 代码正常连上，
+    /// 说明那次是 iPhone CarPlay 会话缓存问题，不是 30 FPS 本身不可用。
+    var maxFPS = 30
     var zeehoFPS = ZeehoOutput.defaultFPS
-    static let zeehoFPSOptions: [Int] = [60, 30, 25]
+    /// 2.1.23：60 FPS 下实测会压垮 1024×600 的抓屏→编码→仪表链路：
+    /// 锁屏/后台时链路一抖，仪表就收不到有效帧并关掉 10922 会话；
+    /// 2.1.22 实车还出过一份 60 FPS 下的堆损坏 SIGABRT（malloc tiny freelist 被写坏）。
+    /// 25/30 FPS 同样场景稳定，所以把 60 FPS 从选项里移除，并把上限钳到 30。
+    static let zeehoFPSMax = 30
+    static let zeehoFPSOptions: [Int] = [30, 25, 20]
+
+    static func zeehoFPSLabel(_ fps: Int) -> String {
+        switch fps {
+        case 30: "30 FPS（推荐·均衡）"
+        case 25: "25 FPS（稳·省电）"
+        case 20: "20 FPS（最省电）"
+        default: "\(min(fps, zeehoFPSMax)) FPS"
+        }
+    }
     var videoCodec: VideoCodec = .h264
     var wifiChannel: UInt8 = 36
     var audioEnabled = false
@@ -62,18 +79,23 @@ struct ReceiverConfiguration {
     }
 
     enum DisconnectAutoStop: Int, CaseIterable, Sendable {
+        // 2.1.19：车机链路一断就尽快收尾。CarPlay 媒体已走本机回环，
+        // 会话本身不依赖热点，5 秒足够滤掉偶发丢包，又能避免“车已断电、
+        // 会话还挂着”的长窗口——这个窗口里一旦 App 被上划，iOS 就会留下僵死会话。
+        case sec5 = 5
         case sec15 = 15
         case sec30 = 30
         case sec60 = 60
         case sec120 = 120
         case disabled = 0
 
-        static let defaultOption: DisconnectAutoStop = .sec30
+        static let defaultOption: DisconnectAutoStop = .sec5
 
         var title: String {
             switch self {
+            case .sec5: "5 秒（离车保护）"
             case .sec15: "15 秒"
-            case .sec30: "30 秒（推荐）"
+            case .sec30: "30 秒"
             case .sec60: "60 秒"
             case .sec120: "2 分钟"
             case .disabled: "关闭"

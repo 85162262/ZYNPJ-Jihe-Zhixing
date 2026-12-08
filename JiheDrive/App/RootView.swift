@@ -76,5 +76,8 @@ struct RootView: View {
             }
         }
         .animation(nil, value: scenePhase)
+        .onOpenURL { url in
+            _ = AppAutoStartCoordinator.shared.handleOpenURL(url)
+        }
     }
 }

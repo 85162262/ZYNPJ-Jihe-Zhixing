@@ -12,6 +12,23 @@ private final class H264CallbackBox {
     var handler: ((Result<H264EncodedFrame, Error>) -> Void)?
 }
 
+/// VideoToolbox 只保存 refcon 裸指针，不会 retain 它。
+/// 编码器被重建（锁屏 -12903、超时、参数变更）时如果 box 跟着 H264Encoder 一起释放，
+/// 还在压缩流水线里的那一帧回调就会往已释放的堆块里写 —— 这正是 2.1.22 在 60 FPS 下
+/// 崩出的 `malloc_zone_error / tiny_malloc_from_free_list` 签名：堆早就被写坏了，
+/// 只是下一次 `Data` 分配时被 malloc 抓出来。
+/// 这里让每个 box 活到进程结束（每个编码器 32 字节，量级可忽略），彻底消掉这条 UAF。
+private enum H264CallbackBoxRegistry {
+    static let lock = NSLock()
+    static var boxes: [H264CallbackBox] = []
+
+    static func keepAlive(_ box: H264CallbackBox) {
+        lock.lock()
+        boxes.append(box)
+        lock.unlock()
+    }
+}
+
 private let h264CompressionCallback: VTCompressionOutputCallback = { reference, _, status, infoFlags, sampleBuffer in
     guard let reference else { return }
     let box = Unmanaged<H264CallbackBox>.fromOpaque(reference).takeUnretainedValue()
@@ -106,6 +123,7 @@ final class H264Encoder {
     init(width: Int, height: Int, fps: Int, bitrate: Int, output: @escaping (Result<H264EncodedFrame, Error>) -> Void) throws {
         self.fps = fps
         callbackBox.handler = output
+        H264CallbackBoxRegistry.keepAlive(callbackBox)
 
         let attributes: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,

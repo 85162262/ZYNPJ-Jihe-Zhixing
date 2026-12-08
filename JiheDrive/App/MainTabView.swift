@@ -101,7 +101,25 @@ struct MainTabView: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .environment(\.activeMainTab, tab)
-        .onAppear(perform: applyStatusBar)
+        .onAppear {
+            applyStatusBar()
+            // 冷启动被自动唤醒拉起时，触发器往往早于本视图；这里补一次切页，
+            // 否则会停在“车辆”页，接收端根本没创建，看着就像自动启动没生效。
+            if AppAutoStartCoordinator.shared.hasPendingStart, tab != .mirror {
+                tab = .mirror
+            } else if shouldOpenMirrorOnLaunch, tab != .mirror {
+                // 已经连在极核热点上，又被「打开 App / 通知 / 图标」拉起来：
+                // 直接进投屏页，接收端出现后会自动开始投屏。
+                tab = .mirror
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .autoStartRequested)) { _ in
+            // 投屏页是懒加载的，不切过去就不会创建 ReceiverViewController，
+            // 自动唤醒的 pending start 只能一直排队。
+            if tab != .mirror {
+                withAnimation(Motion.page) { tab = .mirror }
+            }
+        }
         .onChange(of: tab) { _ in
             // 点底栏切页时清掉残留位移，避免和翻页动画叠在一起抖一下
             if !isDragging { dragOffset = 0 }
@@ -114,6 +132,13 @@ struct MainTabView: View {
                 withAnimation(Motion.page) { tab = .mirror }
             }
         }
+    }
+
+    /// 打开 App 就自动投屏的前置条件：自动唤醒开着、有绑定设备、且手机已在极核热点同一网段。
+    private var shouldOpenMirrorOnLaunch: Bool {
+        let snap = VehicleBluetoothAutoStartManager.shared.snapshot
+        guard snap.enabled, snap.hasAnyBinding else { return false }
+        return ReceiverConfiguration.localIPv4Address(inSameSubnet24As: LANSimulator.targetAddress) != nil
     }
 
     /// 车辆页顶部是深色主视觉铺到状态栏，图标文字要白色才看得清；

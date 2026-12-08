@@ -46,7 +46,14 @@ final class CarPlayMediaSession {
     private var screen: ScreenStream?
     private var altScreen: ScreenStream?
     private var cseq = 0
-    private var pendingCommands: [(cseq: Int, label: String)] = []
+    /// 每条已发出、还没收到应答的事件命令。带上原始 body，408/503 拖超时才能原样补发一次。
+    private struct PendingCommand {
+        let cseq: Int
+        let label: String
+        let body: Data
+        var retriesLeft: Int
+    }
+    private var pendingCommands: [PendingCommand] = []
     private var videoPackets = 0
     private var probeReport: CarPlayUltraProbeReport
     private var altScreenURL: String = CarPlayInfo.defaultClusterURL
@@ -305,12 +312,19 @@ final class CarPlayMediaSession {
             for request in try self.eventParser.append(cipher.receive(bytes)) {
                 if request.method.hasPrefix("RTSP/") || request.method.hasPrefix("HTTP/") {
                     let cseqNum = request.headers["cseq"].flatMap(Int.init)
-                    let label: String?
+                    var label: String?
+                    var sentCSeq: Int?
+                    var retriesLeft = 0
+                    var retryBody: Data?
                     if let cseqNum, let index = self.pendingCommands.firstIndex(where: { $0.cseq == cseqNum }) {
-                        label = self.pendingCommands.remove(at: index).label
+                        let pending = self.pendingCommands.remove(at: index)
+                        label = pending.label; sentCSeq = pending.cseq
+                        retriesLeft = pending.retriesLeft; retryBody = pending.body
                     } else if cseqNum == nil, !self.pendingCommands.isEmpty {
                         // Some iOS versions omit CSeq on POST /command responses; match in FIFO order.
-                        label = self.pendingCommands.removeFirst().label
+                        let pending = self.pendingCommands.removeFirst()
+                        label = pending.label; sentCSeq = pending.cseq
+                        retriesLeft = pending.retriesLeft; retryBody = pending.body
                     } else {
                         label = nil
                     }
@@ -327,11 +341,16 @@ final class CarPlayMediaSession {
                             self.onLog?("iPhone 已确认导航接管（changeModes TurnByTurn 200 OK）")
                         }
                     } else {
-                        let cseqDesc = request.headers["cseq"] ?? "?"
+                        let echoed = request.headers["cseq"]
+                        let cseqDesc = echoed ?? sentCSeq.map { String($0) } ?? "?"
+                        let note = (echoed == nil && sentCSeq != nil) ? "（应答未带 CSeq，按发送序号匹配）" : ""
                         if let label {
-                            self.onLog?("iPhone 拒绝了事件命令（\(label)，状态 \(request.target)，CSeq \(cseqDesc)）")
+                            self.onLog?("iPhone 拒绝了事件命令（\(label)，状态 \(request.target)，CSeq \(cseqDesc)\(note)）")
+                            if request.target == "408" || request.target == "503", retriesLeft > 0, let retryBody {
+                                self.retryCommand(body: retryBody, label: label)
+                            }
                         } else {
-                            self.onLog?("iPhone 拒绝了事件命令（状态 \(request.target)，CSeq \(cseqDesc)）")
+                            self.onLog?("iPhone 拒绝了事件命令（状态 \(request.target)，CSeq \(cseqDesc)\(note)）")
                         }
                     }
                     continue
@@ -398,7 +417,7 @@ final class CarPlayMediaSession {
 
     private func flushNightMode() {
         guard let night = pendingNightMode, hasEventChannel else { return }
-        if sendCommand(["type": "setNightMode", "params": ["nightMode": night]], label: "夜间模式") {
+        if sendCommand(["type": "setNightMode", "params": ["nightMode": night]], label: "夜间模式", retryable: true) {
             pendingNightMode = nil
             onLog?("已通知 iPhone 切换为\(night ? "夜间" : "白天")外观")
         }
@@ -410,13 +429,13 @@ final class CarPlayMediaSession {
 
     /// Asks the iPhone to encode an IDR/IRAP picture now. CarPlay only sends one keyframe at stream
     /// start, so every decoder recovery depends on this command.
-    func requestKeyFrame() -> Bool { sendCommand(["type": "forceKeyFrame"], label: "关键帧请求") }
+    func requestKeyFrame() -> Bool { sendCommand(["type": "forceKeyFrame"], label: "关键帧请求", retryable: true) }
 
     /// Requests a keyframe for the secondary instrument cluster stream (type 111).
     func requestAltKeyFrame() -> Bool {
         sendCommand(
             ["type": "forceKeyFrame", "params": ["uuid": CarPlayInfo.clusterDisplayID]],
-            label: "副屏关键帧请求"
+            label: "副屏关键帧请求", retryable: true
         )
     }
 
@@ -538,13 +557,14 @@ final class CarPlayMediaSession {
     }
 
     /// Car-initiated command on the encrypted event channel (same framing as HID reports).
-    private func sendCommand(_ command: [String: Any], label: String) -> Bool {
+    /// retryable：408/503 这类「系统没来得及处理」可以原样补发一次；HID 按键不能重试，会重复触发。
+    private func sendCommand(_ command: [String: Any], label: String, retryable: Bool = false) -> Bool {
         guard let event, let eventCipher else { return false }
         do {
             let body = try PropertyListSerialization.data(fromPropertyList: command, format: .binary, options: 0)
             cseq += 1
             let seq = cseq
-            pendingCommands.append((cseq: seq, label: label))
+            pendingCommands.append(PendingCommand(cseq: seq, label: label, body: body, retriesLeft: retryable ? 1 : 0))
             if pendingCommands.count > 64 {
                 pendingCommands.removeFirst(pendingCommands.count - 64)
             }
@@ -556,6 +576,29 @@ final class CarPlayMediaSession {
             onLog?("\(label)写入失败：\(error)")
             event.stop()
             return false
+        }
+    }
+
+    /// 408/503 是系统还没处理完就拖超时了（常见于 Wi-Fi 弹窗、前后台切换那一瞬）。
+    /// 隔 0.8 s 原样补发一次；再失败只留日志，不再重试。
+    private func retryCommand(body: Data, label: String) {
+        queue.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            guard let event = self.event, let cipher = self.eventCipher else {
+                self.onLog?("\(label) 重试未发出：事件通道已关闭")
+                return
+            }
+            self.cseq += 1
+            let seq = self.cseq
+            self.pendingCommands.append(PendingCommand(cseq: seq, label: label, body: body, retriesLeft: 0))
+            let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(seq)\r\n\r\n"
+            do {
+                try event.send(cipher.encrypt(Data(header.utf8) + body))
+                self.onLog?("\(label) 被 408/503 拖超时，已补发一次（CSeq \(seq)）")
+            } catch {
+                self.pendingCommands.removeAll { $0.cseq == seq }
+                self.onLog?("\(label) 重试写入失败：\(error)")
+            }
         }
     }
 

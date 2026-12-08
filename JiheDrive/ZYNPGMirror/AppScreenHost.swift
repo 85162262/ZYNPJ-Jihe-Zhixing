@@ -28,6 +28,9 @@ final class AppScreenHost {
 
     var onLog: ((String) -> Void)?
     var onActiveChange: ((Bool) -> Void)?
+    /// 市场即将接管仪表前调用：CarPlay 还在等 7000 时先暂停配件探针，
+    /// 保留极核媒体通道给市场，避免市场帧和 CarPlay 握手互相抢。
+    var onWillActivate: (() -> Void)?
     /// 在市场里选中 CarPlay：退出市场后由上层把 CarPlay 会话拉起来。
     var onRequestCarPlay: (() -> Void)?
 
@@ -93,6 +96,7 @@ final class AppScreenHost {
             guard let self, self.isActive, self.state.page == .player else { return }
             self.saveProgress()
         }
+        player.onLog = { [weak self] message in self?.onLog?(message) }
         AppCoverCache.shared.onLoaded = { [weak self] in
             guard let self, self.isActive else { return }
             self.render()
@@ -155,6 +159,9 @@ final class AppScreenHost {
     func activate() {
         guard !isActive else { return }
         isActive = true
+        // 市场接管前先让上层暂停还在等待 7000 的 CarPlay 探针，
+        // 否则两边同时占用极核输出，iOS 会一直等不到控制连接。
+        onWillActivate?()
         state = AppScreenState()
         state.page = .market
         state.coreReady = bridge.state.isRunning
@@ -240,6 +247,12 @@ final class AppScreenHost {
         WorkBuddyWeb.shared.suspend()
         onActiveChange?(false)
         onLog?("应用市场：已返回仪表")
+    }
+
+    /// 2.1.24：App 进/出后台。红果播放要靠它切到自解码，否则锁屏后
+    /// `AVPlayerItemVideoOutput` 不再出帧，仪表上画面就停在最后一帧。
+    func setAppBackground(_ flag: Bool) {
+        player.setAppBackground(flag)
     }
 
     /// 供推流线程调用，永远返回最近一次合成好的画面。

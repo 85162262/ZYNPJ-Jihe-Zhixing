@@ -5,6 +5,35 @@ import Network
 import NetworkExtension
 import UIKit
 
+/// 崩溃面包屑：只在一轮投屏真跑起来时才写标记，正常收尾就清掉。
+/// 下次启动还能看到标记，说明上一轮是被崩溃或系统强杀带走的，
+/// 这样日志里能直接分辨「崩溃重启」和「用户自己退出」，不用等 .ips 报告。
+enum RunBreadcrumb {
+    private static let activeKey = "zynpj.run.sessionActiveAt"
+
+    static func markSessionActive() {
+        UserDefaults.standard.set(Date(), forKey: activeKey)
+    }
+
+    static func markSessionFinished() {
+        UserDefaults.standard.removeObject(forKey: activeKey)
+    }
+
+    /// 取走上一轮留下的标记（取走即清除，避免反复触发）。
+    static func takePendingCrash() -> Date? {
+        let defaults = UserDefaults.standard
+        guard let date = defaults.object(forKey: activeKey) as? Date else { return nil }
+        defaults.removeObject(forKey: activeKey)
+        return date
+    }
+
+    static func timeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter.string(from: date)
+    }
+}
+
 final class ReceiverViewController: UIViewController, CLLocationManagerDelegate {
     private static let defaultZeehoAddress = LANSimulator.defaultZeehoAddress
 
@@ -88,11 +117,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let keyConfigButton = UIButton(type: .system)
     private let marketButton = UIButton(type: .system)
     private let quickActions = UIStackView()
+    private let heroVersionLabel = UILabel()
     private let versionFooterLabel = UILabel()
     private var statusTileCards: [UIView] = []
 
     // Settings controls
-    private let frameRateControl = ChoiceMenu(items: ReceiverConfiguration.zeehoFPSOptions.map { "\($0) FPS" })
+    private let frameRateControl = ChoiceMenu(items: ReceiverConfiguration.zeehoFPSOptions.map { ReceiverConfiguration.zeehoFPSLabel($0) })
     private let iconSizeControl = ChoiceMenu(items: ReceiverConfiguration.iconSizes.map { "\($0.title)（\($0.widthMM) mm）" })
     private let appearanceControl = ChoiceMenu(items: ReceiverConfiguration.Appearance.allCases.map(\.title))
     private let ultraModeControl = ChoiceMenu(items: ReceiverConfiguration.UltraDisplayMode.allCases.map(\.title))
@@ -120,6 +150,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var detectedCurrentSSID: String?
     private var lastObservedWiFiIP: String?
     private var hotspotEntitlementUnavailable = false
+    /// 2.1.30：本次启动里用户已经取消过「加入热点」弹窗，就不再重复弹。
+    private var hotspotJoinDenied = false
     private var disconnectWatchdog: DispatchSourceTimer?
     private var wifiDisconnectedSince: TimeInterval?
     private var autoStopBadgeText: String?
@@ -130,6 +162,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var autoStartBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     private var probeStep: SameDeviceProbe.Step = .idle
+    /// 应用市场打开时暂停了还在等 7000 的配件探针；回 CarPlay 时需要整体重启会话。
+    private var carPlayPausedForMarket = false
     private var zeehoPhase: ZeehoStreamPhase = .idle
     private var failedAtStepIndex: Int?
     private var failureBadgeText: String?
@@ -168,12 +202,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return "v\(shortVersion) (\(buildVersion)) · 构建于 \(buildTime)"
     }
 
+    /// 顶部常驻版本号：只显示 v2.1.14 (20)，一眼能看出当前装的是哪版。
+    private static func shortVersionText() -> String {
+        let info = Bundle.main.infoDictionary
+        let shortVersion = (info?["CFBundleShortVersionString"] as? String)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "1.0.0"
+        let buildVersion = (info?["CFBundleVersion"] as? String)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "1"
+        return "v\(shortVersion) (\(buildVersion))"
+    }
+
     private var hasAppeared = false
+    private var didAttemptLaunchAutoStart = false
     private var pendingLogRefresh = false
     private var receivedVideo = false
     private var identity: AccessoryIdentity?
     private var identitySourceLabel = "未载入"
     private var running = false
+    /// 2.1.22：用户设定的推流帧率。锁屏/后台会临时降到 15 FPS，回前台按这个值恢复。
+    private var streamingTargetFPS = ZeehoOutput.defaultFPS
     private var restartingAutomatically = false
     private var lines: [String] = []
 
@@ -186,9 +233,30 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         super.viewDidAppear(animated)
         guard hasAppeared else {
             hasAppeared = true
+            attemptLaunchAutoStartIfOnBikeNetwork()
             return
         }
         if !running && !waitingForNetwork { updateIdleSummary() }
+    }
+
+    /// 打开 App 就自动投屏：只在手机已经处于极核热点同一 /24 网段时执行。
+    /// 这样快捷指令“打开 App”、点通知、手动点图标都能直接进投屏，
+    /// 而在家里/路上打开 App 不会误触发一串连接失败。
+    private func attemptLaunchAutoStartIfOnBikeNetwork() {
+        guard !didAttemptLaunchAutoStart else { return }
+        didAttemptLaunchAutoStart = true
+        guard !LANSimulator.isActive else { return }
+        let snap = btAutoStartManager.snapshot
+        guard snap.enabled, snap.hasAnyBinding else { return }
+        guard !running, !waitingForNetwork else { return }
+        guard ReceiverConfiguration.localIPv4Address(inSameSubnet24As: zeehoTargetAddress) != nil else {
+            log("打开 App 自动投屏：当前不在极核热点网段，跳过")
+            return
+        }
+        log("打开 App 自动投屏：已在极核热点网段，准备启动 CarPlay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.handleAutoStartTrigger(reason: "打开 App 自动投屏")
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -250,6 +318,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         setStatus("初始化…", badge: "载入证书与配置", tint: .systemOrange, symbol: "hourglass", pulsing: true)
         startButton.isEnabled = false
         loadInitialStateAsync(initialSSID: ssidField.text ?? "")
+        scheduleCrashResumeIfNeeded()
 
         #if targetEnvironment(simulator)
         log("模拟器无法验证 CoreAccessories 真机能力")
@@ -261,6 +330,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(backgrounded), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        // 锁屏（设备上锁）不会稳定地触发 didEnterBackground，单独盯这个通知。
+        NotificationCenter.default.addObserver(self, selector: #selector(deviceProtectedDataGone),
+                                               name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     }
 
     deinit {
@@ -268,7 +340,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stopDisconnectWatchdog()
         heroBanner.stop()
         audioRouteManager.stopMonitoring()
-        wifiPathMonitor.cancel()
+        // 2.1.22：这里原本会 cancel 路径监控。iOS 16.7.2 的 Network.framework 在
+        // 「更新回调执行途中 cancel」会把自己已经释放的对象再 release 一次
+        // （nw_path_necp_update_evaluator → objc_release，SIGSEGV at 0x2）。
+        // 路径监控改成进程级常驻、只 start 一次、永不 cancel，绕开这个触发点。
         networkStartupTask?.cancel()
         AppDebugLog.shared.onChange = nil
     }
@@ -302,11 +377,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             modeBadgeLabel.trailingAnchor.constraint(equalTo: modeBadgeContainer.trailingAnchor, constant: -13)
         ])
 
-        let heroStack = UIStackView(arrangedSubviews: [heroBanner, statusLabel, modeBadgeContainer])
+        heroVersionLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        heroVersionLabel.textColor = .secondaryLabel
+        heroVersionLabel.textAlignment = .center
+        heroVersionLabel.numberOfLines = 1
+        heroVersionLabel.text = Self.shortVersionText()
+        heroVersionLabel.accessibilityLabel = "应用版本 \(Self.shortVersionText())"
+
+        let heroStack = UIStackView(arrangedSubviews: [heroBanner, statusLabel, modeBadgeContainer, heroVersionLabel])
         heroStack.axis = .vertical
         heroStack.alignment = .center
         heroStack.spacing = 8
         heroStack.setCustomSpacing(14, after: heroBanner)
+        heroStack.setCustomSpacing(6, after: modeBadgeContainer)
         heroBanner.widthAnchor.constraint(equalTo: heroStack.widthAnchor).isActive = true
 
         // 2. Live 4-step connection stepper card
@@ -657,6 +740,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         AppScreenHost.shared.onActiveChange = { [weak self] active in
             self?.log(active ? "应用市场：已接管仪表画面" : "应用市场：已退出，回到仪表")
         }
+        // 市场要占仪表时，如果 CarPlay 还在等 7000 控制连接，先暂停配件探针；
+        // 极核媒体通道继续跑，市场能出画，也不会让 iOS 卡在“CarPlay 不可用”。
+        AppScreenHost.shared.onWillActivate = { [weak self] in
+            guard let self, !LANSimulator.isActive, self.running, !self.receivedVideo,
+                  self.probeStep != .controlConnected else { return }
+            self.carPlayPausedForMarket = true
+            self.sameDevice.stop()
+            self.probeStep = .idle
+            self.applyUIState(animated: false)
+            self.log("应用市场：已暂停 CarPlay 连接尝试，保留极核媒体通道给市场")
+        }
         // 仪表市场里选中 CarPlay：退出市场后确保 CarPlay 会话在跑。
         AppScreenHost.shared.onRequestCarPlay = { [weak self] in
             self?.resumeCarPlayFromMarket()
@@ -727,6 +821,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 AppScreenHost.shared.deactivate()
                 self.log("CarPlay 控制连接已建立：应用市场已退出，画面交还 CarPlay")
             }
+            self.carPlayPausedForMarket = false
             self.sameDevice.didConnectControl()
         }
         receiver.onVideoStarted = { [weak self] in
@@ -784,6 +879,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.refreshConnectionSteps()
         }
         sameDevice.onLog = { [weak self] in self?.log($0) }
+        // 2.1.27：控制连接超时时，探针要把「监听器是否就绪、控制连接有没有来」一起写进诊断。
+        sameDevice.diagnosticProvider = { [weak self] in
+            guard let self else { return "接收器已释放" }
+            return self.receiver.listenerSnapshot()
+        }
+        // 2.1.28：重建 iAP2 之前先确认 RTSP 控制监听还在，挂掉了就地重建。
+        sameDevice.onRefreshListener = { [weak self] completion in
+            guard let self else { completion(nil); return }
+            self.log("CarPlay 会话重建：确认 RTSP 控制监听")
+            self.receiver.refreshListenerIfNeeded { port in completion(port) }
+        }
+        // 2.1.29：第一次控制连接超时就做一次监听器自连测试，把「本机监听器」和「iOS 不拨号」分开。
+        sameDevice.onSelfProbe = { [weak self] completion in
+            guard let self else { completion(false); return }
+            self.receiver.probeLoopback { ok in completion(ok) }
+        }
         sameDevice.onFinished = { [weak self] message in
             guard let self, !LANSimulator.isActive else { return }
             let failedIdx = self.probeStep.rawValue >= SameDeviceProbe.Step.identified.rawValue ? 2 : 1
@@ -1097,6 +1208,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             : ZeehoOutput.defaultFPS
     }
 
+    /// 低电量模式 / 系统热压力下再降一档，避免夏天实车越跑越烫。
+    /// 2.1.23 起再加一道硬钳：任何来源（旧设置、脚本、调试入口）都不允许超过 30 FPS。
+    private var effectiveZeehoFPS: Int {
+        let selected = min(selectedZeehoFPS, ReceiverConfiguration.zeehoFPSMax)
+        switch ProcessInfo.processInfo.thermalState {
+        case .serious, .critical:
+            return min(selected, 25)
+        default:
+            break
+        }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return min(selected, 30)
+        }
+        return selected
+    }
+
     private var selectedUltraMode: ReceiverConfiguration.UltraDisplayMode {
         ReceiverConfiguration.UltraDisplayMode(rawValue: ultraModeControl.selectedSegmentIndex) ?? .overlayBar
     }
@@ -1113,10 +1240,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func configureDisplay(_ config: inout ReceiverConfiguration) {
-        let fps = selectedZeehoFPS
+        let requestedFPS = selectedZeehoFPS
+        let fps = effectiveZeehoFPS
         config.width = ZeehoOutput.width
         config.height = ZeehoOutput.height
-        config.maxFPS = max(30, fps)
+        // CarPlay 主屏固定 30 FPS：iPhone 采集与编码量减半，是本轮降温的主要来源。
+        // 2.1.9 首次连不上在重启 iPhone 后即恢复，确认与 30 FPS 无关。
+        config.maxFPS = 30
         config.zeehoFPS = fps
         config.videoCodec = .h264
         config.widthPhysicalMM = iconWidthMM
@@ -1145,7 +1275,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             height: Int(screen.bounds.height * screen.scale),
             rotation: rotation
         )
-        log("画面计划：\(config.width)×\(config.height) @ \(config.maxFPS) FPS H.264（极核 \(fps) FPS 直通推流）")
+        let powerNote = fps < requestedFPS
+            ? "；功耗保护已从 \(requestedFPS) FPS 降到 \(fps) FPS"
+            : ""
+        log("画面计划：\(config.width)×\(config.height) @ \(config.maxFPS) FPS H.264（极核 \(fps) FPS 直通推流）\(powerNote)")
+        let lowPowerKeepAlive = UserDefaults.standard.object(forKey: "carPlayKeepAliveLowPower") as? Bool ?? true
+        log("低功耗保活 keepAliveLowPower：\(lowPowerKeepAlive ? "开启" : "关闭")（锁屏后 iPhone 是否维持 CarPlay 会话）")
     }
 
     @objc private func toggleSettings() { revealSettings() }
@@ -1576,6 +1711,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         guard !hotspotEntitlementUnavailable else { return }
+        // 2.1.30：已经落在极核网段就别再弹「加入热点」——系统弹窗会把前台抢走，
+        // 顺手打断正在跑的事件通道（09:00 那条夜间模式 408 就是这时候丢的）。
+        if let ip = ReceiverConfiguration.localIPv4Address(inSameSubnet24As: zeehoTargetAddress) {
+            log("已在极核网段（本机 \(ip)），跳过自动加入热点")
+            return
+        }
+        if hotspotJoinDenied {
+            log("本次启动你已取消过加入热点，不再重复弹窗；媒体走本机回环不受影响")
+            return
+        }
         let ssid = (ssidField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ssid.isEmpty else { return }
         let isOpen = openNetworkSwitch.isOn
@@ -1594,6 +1739,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                        let code = NEHotspotConfigurationError(rawValue: nsError.code),
                        code == .systemConfiguration || code == .systemDenied {
                         self.hotspotEntitlementUnavailable = true
+                    }
+                    if let nsError = error as NSError?,
+                       nsError.domain == NEHotspotConfigurationErrorDomain,
+                       NEHotspotConfigurationError(rawValue: nsError.code) == .userDenied {
+                        self.hotspotJoinDenied = true
                     }
                     self.log("自动切网未完成：\(Self.hotspotErrorDescription(error))")
                 } else {
@@ -1907,6 +2057,28 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startSession(autoTriggered: true, triggerReason: reason)
     }
 
+    /// 2.1.22：上一轮进程没正常收尾（崩溃或被系统杀掉）时，启动后 4 秒自动把投屏拉回来，
+    /// 不再干等用户手动点开始。超过 10 分钟的旧崩溃不补，避免隔天开 App 自己乱动。
+    private func scheduleCrashResumeIfNeeded() {
+        guard let crashAt = RunBreadcrumb.takePendingCrash() else { return }
+        let ago = Date().timeIntervalSince(crashAt)
+        log("上次进程没有正常收尾（崩溃或被系统杀掉）：最后记录 \(RunBreadcrumb.timeText(crashAt))，距今 \(Int(ago)) 秒")
+        guard ago <= 600 else {
+            log("上一轮崩溃已超过 10 分钟，本次不自动恢复投屏")
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self else { return }
+            guard !self.running, !self.waitingForNetwork, !self.stoppingGracefully else { return }
+            guard self.identity != nil else {
+                self.pendingAutoStartReason = "上次进程崩溃后自动恢复"
+                self.log("崩溃自动恢复：MFi 身份还没就绪，已排队等身份载入后再启动")
+                return
+            }
+            self.handleAutoStartTrigger(reason: "上次进程崩溃后自动恢复")
+        }
+    }
+
     private func handleExternalStop(reason: String) {
         if LANSimulator.isActive {
             log("局域网投屏模拟器：忽略车机蓝牙外部停止（\(reason)），该模式不依赖蓝牙绑定")
@@ -2016,6 +2188,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         failedAtStepIndex = nil
         failureBadgeText = nil
         autoStopBadgeText = nil
+        carPlayPausedForMarket = false
         probeStep = .idle
         zeehoPhase = .idle
         if !autoTriggered {
@@ -2118,6 +2291,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
         keepAlive.start()
 
+        // 这一轮真正开始推流：写下标记。进程若被崩溃/系统强杀带走，下次启动能认出来。
+        RunBreadcrumb.markSessionActive()
         running = true
         receivedVideo = false
         startDisconnectWatchdog()
@@ -2150,6 +2325,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             live.port = port
             self.sameDevice.start(configuration: live, identity: identity)
         }
+        // 记住本轮设定的帧率，锁屏/后台降载后回前台要按它恢复。
+        streamingTargetFPS = config.zeehoFPS
         receiver.start(configuration: config, identity: identity)
         watchStartupAddress(address)
     }
@@ -2173,6 +2350,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func waitForLocalNetwork(autoTriggered: Bool = false, triggerReason: String? = nil) {
         waitingForNetwork = true
+        hotspotJoinDenied = false
         lastAutoWakeTimeoutAt = nil
         lastAutoWakeTriggerReason = nil
         setEditing(false)
@@ -2247,7 +2425,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       self.networkRestartCount < 2, UIApplication.shared.applicationState == .active else { continue }
                 self.networkRestartCount += 1
                 self.log("启动期间 Wi-Fi 已切换或恢复，使用当前地址 \(address) 重新连接 CarPlay")
-                self.stop()
+                self.stop(markSessionClean: false)
                 self.restartingAutomatically = true
                 self.toggleReceiver()
                 self.restartingAutomatically = false
@@ -2259,6 +2437,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func stop(preserveFailure: Bool = false,
                       endNavigationIfEnabled: Bool = false,
                       reason: String = "退出 CarPlay",
+                      markSessionClean: Bool = true,
                       onComplete: (() -> Void)? = nil) {
         if endNavigationIfEnabled && running && stopNavigationOnExitSwitch.isOn {
             guard !stoppingGracefully else { return }
@@ -2271,16 +2450,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     return
                 }
                 self.stoppingGracefully = false
-                self.finishStop(preserveFailure: preserveFailure)
+                self.finishStop(preserveFailure: preserveFailure, markSessionClean: markSessionClean)
                 onComplete?()
             }
             return
         }
-        finishStop(preserveFailure: preserveFailure)
+        finishStop(preserveFailure: preserveFailure, markSessionClean: markSessionClean)
         onComplete?()
     }
 
-    private func finishStop(preserveFailure: Bool) {
+    private func finishStop(preserveFailure: Bool, markSessionClean: Bool = true) {
         stoppingGracefully = false
         endAutoStartBackgroundTask()
         stopDisconnectWatchdog()
@@ -2289,7 +2468,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         networkStartupTask = nil
         waitingForNetwork = false
         running = false
+        RunBreadcrumb.markSessionFinished()
         receivedVideo = false
+        carPlayPausedForMarket = false
         probeStep = .idle
         zeehoPhase = .idle
         if !preserveFailure {
@@ -2300,7 +2481,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         keepAlive.stop()
         receiver.onListening = nil
-        sameDevice.stop()
+        sameDevice.stop(markClean: markSessionClean)
         receiver.stop()
         UIApplication.shared.isIdleTimerDisabled = false
         setEditing(true)
@@ -2344,8 +2525,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             refreshNetworkSummary()
             applyUIState(animated: false)
             if timeout > 0, let since = wifiDisconnectedSince, now - since >= Double(timeout) {
-                log("极核 Wi-Fi / 仪表持续断开已达 \(timeout) 秒，自动关闭 CarPlay 与后台保活")
-                stop(endNavigationIfEnabled: true, reason: "断网自动关闭") { [weak self] in
+                log("极核 Wi-Fi / 仪表持续断开已达 \(timeout) 秒，立即关闭 CarPlay 与后台保活（不等导航指令回执）")
+                // 2.1.19：车机已经不在链路上，导航指令注定发不出去；如果先等导航回执，
+                // 会把「会话还活着」的窗口再拉长几秒，正好撞上用户上划 App。
+                // 这里直接结束 CarPlay，并把本次结束记为干净结束（媒体走本机回环，链路仍可控）。
+                stop(endNavigationIfEnabled: false, reason: "断网自动关闭", markSessionClean: true) { [weak self] in
                     guard let self else { return }
                     self.autoStopBadgeText = "极核 Wi-Fi 断开，已自动关闭 CarPlay"
                     self.applyUIState(animated: true)
@@ -2400,6 +2584,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroBanner.pause()
         guard running else { return }
         keepAlive.start()
+        // 2.1.22：后台/锁屏期间降到 15 FPS，少抓一半的屏、少一半编码唤醒。
+        receiver.setTargetFPS(15)
+        receiver.noteAppPhase(.background)
+        // 2.1.24：红果这类 AVPlayer 画面在后台会停止出帧，切到自解码取帧。
+        AppScreenHost.shared.setAppBackground(true)
+    }
+
+    /// 设备上锁：数据保护密钥被回收，VideoToolbox 会话必然失效，只能重建。
+    @objc private func deviceProtectedDataGone() {
+        heroBanner.pause()
+        guard running else { return }
+        keepAlive.start()
+        receiver.setTargetFPS(15)
+        receiver.noteAppPhase(.background, hard: true)
+        AppScreenHost.shared.setAppBackground(true)
     }
 
     @objc private func becameActive() {
@@ -2408,7 +2607,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startIdleNetworkPoller()
         refreshDetectedSSIDSilently()
         refreshNetworkSummary()
-        if running { keepAlive.start() }
+        if running {
+            keepAlive.start()
+            // 回前台立刻把帧率恢复成设定值。
+            receiver.setTargetFPS(streamingTargetFPS)
+            receiver.noteAppPhase(.active)
+            AppScreenHost.shared.setAppBackground(false)
+        }
     }
 
     @objc private func foregrounded() {
@@ -2427,6 +2632,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func backgrounded() {
         heroBanner.pause()
         stopIdleNetworkPoller()
+        receiver.noteAppPhase(.background)
         guard running else { return }
         if !keepAlive.isRunning {
             keepAlive.start()
@@ -2692,6 +2898,55 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     @objc private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
 
+    /// 2.1.29：解卡命令集中放一处，界面复制与失败提示共用。
+    static let unstickCommands = """
+    # ZYNPJ CarPlay 解卡（0x4301 已发、0x4302 未到、7000 连接不来时）
+    # 1) 最快：重启桌面与 CarPlay UI，几秒生效
+    killall -9 SpringBoard
+    # 2) 上面无效：用户态重启（Dopamine/roothide 下保留越狱，约 20 秒）
+    launchctl reboot userspace
+    # 3) 仍不行：整机重启 iPhone
+    """
+
+    /// 2.1.28：方案第三节要的那份 CarPlay 握手日志，一次生成完整文本：
+    /// iAP2 链路 / 认证 / 识别 / 0x4300·4302·4303·4304 / 会话请求 / 控制连接 /
+    /// RTSP 监听器 / 会话启动超时，全部在运行日志里，再补上台账与监听器快照。
+    private func carPlayDiagnosticsText() -> String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        let device = UIDevice.current
+        var out: [String] = []
+        out.append("ZYNPJ 极核智行 · CarPlay 诊断报告")
+        out.append("生成时间：\(Self.logTimeFormatter.string(from: Date()))（Asia/Shanghai）")
+        out.append("版本：\(version) / build \(build)")
+        out.append("系统：\(device.systemName) \(device.systemVersion) · \(device.model)")
+        out.append("连接阶段：\(probeStep) · 顶栏状态：\(statusLabel.text ?? "-")")
+        out.append("恢复台账：\(CarPlayRecoveryLedger.load().summary)")
+        out.append("RTSP：\(receiver.listenerSnapshot())")
+        out.append("")
+        out.append("--- 最近 \(lines.count) 条运行日志（新→旧按时间正序）---")
+        out.append(contentsOf: lines)
+        return out.joined(separator: "\n")
+    }
+
+    @objc private func exportCarPlayDiagnostics() {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let name = "ZYNPJ-CarPlay-\(formatter.string(from: Date())).txt"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try carPlayDiagnosticsText().write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            alert("导出失败", error.localizedDescription)
+            return
+        }
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        activity.popoverPresentationController?.sourceView = (settingsNavigation ?? self).view
+        activity.popoverPresentationController?.sourceRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        (settingsNavigation ?? self).present(activity, animated: true)
+    }
+
     @objc private func clearLog() {
         lines.removeAll()
         pendingLogRefresh = false
@@ -2726,8 +2981,25 @@ extension ReceiverViewController {
     fileprivate func configureSettingsControls() {
         let defaults = UserDefaults.standard
 
+        // 2.1.9 一次性把旧的 60 FPS 默认值降到 30 FPS。迁移只执行一次，
+        // 之后用户仍可在设置里主动切回 60 FPS。
+        let powerMigrationKey = "powerDefaults30_v1"
+        if !defaults.bool(forKey: powerMigrationKey) {
+            if let saved = defaults.object(forKey: "zeehoTargetFPS") as? Int, saved > 30 {
+                defaults.set(30, forKey: "zeehoTargetFPS")
+            }
+            defaults.set(true, forKey: powerMigrationKey)
+        }
+
         let savedFPS = defaults.object(forKey: "zeehoTargetFPS") as? Int ?? ZeehoOutput.defaultFPS
-        frameRateControl.selectedSegmentIndex = ReceiverConfiguration.zeehoFPSOptions.firstIndex(of: savedFPS) ?? 0
+        frameRateControl.selectedSegmentIndex = ReceiverConfiguration.zeehoFPSOptions.firstIndex(of: savedFPS)
+            ?? ReceiverConfiguration.zeehoFPSOptions.firstIndex(of: ZeehoOutput.defaultFPS)
+            ?? 0
+        // 2.1.23：选项里已经删掉 60 FPS，把旧设置（60）就地落回 30，避免下次启动
+        // 又从别的地方读到 60 再压垮链路。
+        if !ReceiverConfiguration.zeehoFPSOptions.contains(savedFPS) {
+            defaults.set(selectedZeehoFPS, forKey: "zeehoTargetFPS")
+        }
         let savedWidth = defaults.object(forKey: "widthPhysicalMM") as? Int ?? CarPlayInfo.defaultWidthPhysicalMM
         iconSizeControl.selectedSegmentIndex = ReceiverConfiguration.iconSizes.firstIndex { $0.widthMM == savedWidth } ?? 1
         [frameRateControl, iconSizeControl].forEach {
@@ -2745,7 +3017,7 @@ extension ReceiverViewController {
         let savedAutoStop = defaults.object(forKey: "wifiDisconnectAutoStopSeconds") as? Int
             ?? ReceiverConfiguration.DisconnectAutoStop.defaultOption.rawValue
         let autoStopOption = ReceiverConfiguration.DisconnectAutoStop(rawValue: savedAutoStop) ?? .defaultOption
-        autoStopControl.selectedSegmentIndex = ReceiverConfiguration.DisconnectAutoStop.allCases.firstIndex(of: autoStopOption) ?? 1
+        autoStopControl.selectedSegmentIndex = ReceiverConfiguration.DisconnectAutoStop.allCases.firstIndex(of: autoStopOption) ?? 0
         autoStopControl.addTarget(self, action: #selector(autoStopChanged), for: .valueChanged)
 
         let stopNaviDefault = defaults.object(forKey: "stopNavigationOnCarPlayExit") as? Bool ?? true
@@ -2886,7 +3158,7 @@ extension ReceiverViewController {
                         self.audioRouteManager.snapshot.summaryText
                     }) { [unowned self] in self.audioRoutePage() }
                 ]),
-                SettingsSection("仪表画面", footer: editingLockedFooter ?? "以 1024×600 H.264 默认直连 \(Self.defaultZeehoAddress) 推流并开启把件旋钮控制；锁屏或后台依赖静音音频与蓝牙后台模式自动保活，请确认系统「锁定时允许 CarPlay」已打开。", [
+                SettingsSection("仪表画面", footer: editingLockedFooter ?? "帧率上限 30 FPS：2.1.22 实车证明 60 FPS 会压垮 1024×600 的抓屏→编码→仪表链路（锁屏时仪表收不到有效帧直接关 10922 会话，还会触发 VideoToolbox 堆损坏崩溃），25/30 FPS 同场景稳定。2.1.21 起锁屏/切后台不再提前拆 VideoToolbox 会话（2.0.0 的路径），只在设备上锁回收数据保护密钥时才重建，真撞到 -12903 用上一关键帧顶住；锁屏/后台自动降到 15 FPS。", [
                     .control("投屏帧率", icon: ("gauge.with.dots.needle.67percent", .systemGreen), frameRateControl),
                     .control("CarPlay 图标大小", icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl),
                     .control("CarPlay 外观", icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl)
@@ -3336,6 +3608,7 @@ extension ReceiverViewController {
 
             var statusRows: [SettingsRow] = [
                 .control("连接车机蓝牙自动启动 CarPlay", icon: ("bolt.horizontal.circle.fill", .systemBlue), self.btAutoStartSwitch),
+                .info("自动唤醒引擎", self.btAutoStartManager.isEngineStarted ? "已就绪" : "未启动（需彻底退出 App 后重开）"),
                 .info("BLE 唤醒设备", bleDetail),
                 .info("经典蓝牙（音频/免提）", classicDetail)
             ]
@@ -3344,7 +3617,7 @@ extension ReceiverViewController {
             }
             if snap.hasAnyBinding {
                 statusRows.append(.action("立即测试自动启动流程", icon: ("play.circle.fill", .systemGreen)) { [unowned self] in
-                    self.handleAutoStartTrigger(reason: "手动测试蓝牙自动唤醒")
+                    self.btAutoStartManager.testTrigger()
                 })
             }
 
@@ -3429,9 +3702,9 @@ extension ReceiverViewController {
             ]
 
             return [
-                SettingsSection("自动唤醒状态", footer: "开启后，检测到已绑定车机 BLE 或经典蓝牙连接时，会自动切入极核 Wi-Fi 并启动 CarPlay。建议同时完成手机本地蓝牙广播授权，并允许通知以便在后台提醒一键进屏。", statusRows),
-                SettingsSection("绑定车机 BLE 蓝牙（支持后台唤醒）", footer: "基于 iOS CoreBluetooth 后台状态恢复机制：手机开机或 App 处于后台时，BLE 一旦连接成功即可唤醒 App 自动启动（强杀后台后需重新打开一次或配合下方快捷指令）。", bleRows),
-                SettingsSection("绑定车机经典蓝牙（系统蓝牙音频/免提）", footer: "若车辆未开放 BLE 唤醒广播，可先在 iOS「设置 › 蓝牙」连上极核车机，再回到此处点击绑定。", classicRows),
+                SettingsSection("自动唤醒状态", footer: "开启后，App 仍驻留（前台，或后台未被系统回收）时，检测到已绑定车机 BLE 或经典蓝牙连接会自动切入极核 Wi-Fi 并启动 CarPlay。App 被上划清掉后，iOS 不会因车机蓝牙再拉起任何代码，请用下方快捷指令自动化。", statusRows),
+                SettingsSection("绑定车机 BLE 蓝牙（唯一支持后台唤醒）", footer: "基于 iOS CoreBluetooth 状态恢复：绑定后 App 会向系统挂一个待连接请求，手机开机或 App 被系统回收后，BLE 一连接即可拉起 App。前提是允许「蓝牙」权限，且不要在上划多任务里强杀；强杀后需手动打开一次。", bleRows),
+                SettingsSection("绑定车机经典蓝牙（系统蓝牙音频/免提）", footer: "iOS 不开放监听其它设备经典蓝牙连接的接口，这里只能靠系统音频路由变化判断，因此仅在 App 仍驻留时有效；App 已被清掉时不会触发，属系统限制。", classicRows),
                 SettingsSection("杀后台 / 锁屏全自动拉起（系统快捷指令）", footer: "已内置 App Intent「启动极核 CarPlay」及 URL Scheme「zynpgjh://start」。配好 iOS 快捷指令蓝牙自动化后，即使 App 完全被清理，上车连蓝牙也能立即前台启动 CarPlay。", shortcutRows)
             ]
         }
@@ -3622,8 +3895,19 @@ extension ReceiverViewController {
     private func logPage() -> SettingsPageController {
         let controller = page("运行日志") { [unowned self] in
             [
+                SettingsSection("CarPlay 卡住时", footer: "判定依据：0xAA05 认证通过、0x1D02 识别通过、0x4300 收到，但 0x4301 发出后既没有 0x4302 也没有 7000 控制连接——这是 iPhone 侧 CarPlay 会话管理器卡住，换配件身份没用。", [
+                    .info("先试（几秒）", "killall -9 SpringBoard"),
+                    .info("再试（保留越狱）", "launchctl reboot userspace"),
+                    .action("复制解卡命令", icon: ("doc.on.clipboard", .systemOrange)) { [unowned self] in
+                        UIPasteboard.general.string = Self.unstickCommands
+                        self.alert("已复制", "解卡命令已复制，在越狱机的终端（NewTerm/SSH）里执行，然后回来点「立即重新连接」。")
+                    }
+                ]),
                 SettingsSection(footer: "最近 200 条，不含 Wi-Fi 密码和 MFi 私钥。", [.view(logView)]),
-                SettingsSection([
+                SettingsSection(footer: "诊断报告含版本、恢复台账、RTSP 监听器状态和最近 200 条日志，可直接分享成 txt。", [
+                    .action("导出 CarPlay 诊断报告", icon: ("square.and.arrow.up", .systemPurple)) { [unowned self] in
+                        self.exportCarPlayDiagnostics()
+                    },
                     .action("复制日志", icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
                         self.copyLog()
                         self.alert("已复制", "日志已复制到剪贴板。")

@@ -35,7 +35,9 @@ final class ZeehoOutput {
 
     static let width = 1024
     static let height = 600
-    static let defaultFPS = 60
+    /// 30 FPS 是功耗与流畅度的平衡点：CarPlay 端与极核重编码端都减半，
+    /// iPhone 的编码、解码、CoreImage 合成和 Wi-Fi 发送负载都会明显下降。
+    static let defaultFPS = 30
     static let fps = defaultFPS
 
     static func bitrate(forFPS fps: Int) -> Int {
@@ -84,6 +86,26 @@ final class ZeehoOutput {
     func updateKeyMap(_ newMap: ZeehoKeyMapConfig) {
         configLock.withLock { keyMap = newMap }
         session?.updateKeyMap(newMap)
+    }
+
+    /// 前后台 / 锁屏状态。
+    /// iOS 在 App 退到后台或锁屏时会回收进程持有的 VideoToolbox 会话，
+    /// 之后第一次 encode 必然返回 -12903（kVTInvalidSessionErr）。
+    /// 2.1.21 起只在数据保护密钥被回收（hard）时强制重建，普通后台/锁屏走 2.0.0 的软路径。
+    enum AppPhase { case active, background }
+
+    func noteAppPhase(_ phase: AppPhase, hard: Bool = false) {
+        // session 只在本对象自己的队列上变更，先切过去再转发，避免跨队列读。
+        queue.async { [weak self] in
+            self?.session?.noteAppPhase(phase, hard: hard)
+        }
+    }
+
+    /// 2.1.22：运行期改帧率，用于锁屏/后台降载。
+    func setTargetFPS(_ fps: Int) {
+        queue.async { [weak self] in
+            self?.session?.setTargetFPS(fps)
+        }
     }
 
     func start(localAddress: String, targetAddress: String, phone: ZeehoPhoneInfo,
@@ -212,6 +234,22 @@ final class ZeehoOutput {
                     decoder = nil
                 }
             } else if shouldRequest {
+                requestKeyframe?()
+            }
+        }
+
+        /// 锁屏 / 退后台后系统会回收解码会话（-12903），提前拆掉并重新要一个 IDR。
+        func rebuildDecoder() {
+            queue.async { [self] in
+                decoder?.invalidate()
+                decoder = nil
+                lock.withLock {
+                    waitingForIDR = true
+                    decodeError = nil
+                    decoded = nil
+                }
+            }
+            if lock.withLock({ !cancelled && acceptingFrames && !paused }) {
                 requestKeyframe?()
             }
         }
@@ -418,7 +456,8 @@ final class ZeehoOutput {
         let localAddress: String
         let targetAddress: String
         let phone: ZeehoPhoneInfo
-        let targetFPS: Int
+        /// 2.1.22：运行期可调。锁屏/后台降到 15 FPS，压低抓屏+编码的 CPU 与唤醒量。
+        var targetFPS: Int
         let keyControlEnabled: Bool
         let translator: ZeehoKeyTranslator
         let onState: (String) -> Void
@@ -440,6 +479,15 @@ final class ZeehoOutput {
         private var encoderCreatedAt = -Double.infinity
         private var lastEncoderCreateFailure = -Double.infinity
         private var lastEncodeLog = -Double.infinity
+        // 2.1.20：最近一个成功编码的关键帧。锁屏/后台时硬编码会被系统回收，
+        // 编码失败期间靠重发它把推流顶住，仪表就不会因为「没帧」关掉会话。
+        private var lastKeyframeData: Data?
+        private var frozenSince: Double = -.infinity
+        private var frozenWarned = false
+        private var lastPhaseReset = -Double.infinity
+        private var lastPhase: ZeehoOutput.AppPhase?
+        /// 上一帧是不是被 VideoToolbox 主动丢掉的（限码率时的正常行为，不是故障）。
+        private var lastFrameWasDropped = false
         private var status = ""
         private var reportedPhase: ZeehoStreamPhase = .idle
         private var ultraMode: ReceiverConfiguration.UltraDisplayMode
@@ -464,7 +512,7 @@ final class ZeehoOutput {
             self.localAddress = localAddress
             self.targetAddress = targetAddress
             self.phone = phone
-            self.targetFPS = max(15, min(60, targetFPS))
+            self.targetFPS = max(15, min(ReceiverConfiguration.zeehoFPSMax, targetFPS))
             self.keyControlEnabled = keyControlEnabled
             self.ultraMode = ultraMode
             self.telemetryProvider = telemetryProvider
@@ -578,12 +626,31 @@ final class ZeehoOutput {
                             // 模拟器模式没有 CarPlay 画面源，未进应用市场时用占位帧顶着，
                             // 否则一直不发帧，PC 侧 6 秒拉不到帧就会把会话关掉。
                             let idleFallback = LANSimulator.isActive
-                            if appFrame == nil && requiresMainFrame && !idleFallback && mainSlot.currentLatest() == nil {
+                            // 真机同样需要首帧：CarPlay 还没出画、应用市场也没打开时，
+                            // 仪表一直收不到帧就不会继续请求媒体，iOS 侧表现为 7000
+                            // 控制连接始终不来。这里先推一张「正在连接 CarPlay」占位帧。
+                            let waitingFallback: CVPixelBuffer? = {
+                                guard appFrame == nil, requiresMainFrame,
+                                      mainSlot.currentLatest() == nil else { return nil }
+                                return idleFallback ? self.simulatorIdleFrameImage() : self.carPlayWaitingFrameImage()
+                            }()
+                            if appFrame == nil && requiresMainFrame && waitingFallback == nil && mainSlot.currentLatest() == nil {
                                 Thread.sleep(forTimeInterval: 0.01)
                                 continue
                             }
                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                             if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.01)); continue }
+                            // 仪表有的固件要收到第一帧才开始回 0x72 拉帧；先主动送一张
+                            // 占位帧把拉流泵起来，之后仍然按仪表的逐帧请求发送。
+                            if first, appFrame == nil, requiresMainFrame, mainSlot.currentLatest() == nil,
+                               let fallback = carPlayWaitingFrameImage(),
+                               let encoded = encodeFrameBuffer(fallback, at: ProcessInfo.processInfo.systemUptime,
+                                                               forceKeyframe: true) {
+                                if encoded.isKeyframe { lastKeyframeData = encoded.data }
+                                try current.sendH264(encoded.data)
+                                first = false
+                                onLog("已主动发送 CarPlay 首帧占位，等待仪表拉帧")
+                            }
                             try current.waitForH264Request()
                             nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(targetFPS)
                             guard active else { break }
@@ -594,7 +661,7 @@ final class ZeehoOutput {
                                 // 否则 .overlayBar / .off 会因为 mainSlot 为空而编码不出首帧，
                                 // 3 秒恢复超时后 close() 发「停止投屏」→ PC early eof → 重新探针，
                                 // 表现就是握手成功后每 3~4 秒断一次。占位帧只生成一次并缓存。
-                                let fallback = LANSimulator.isActive ? self.simulatorIdleFrameImage() : nil
+                                let fallback = waitingFallback ?? (LANSimulator.isActive ? self.simulatorIdleFrameImage() : nil)
                                 let nowWall = Date().timeIntervalSince1970
                                 let nowUptime = ProcessInfo.processInfo.systemUptime
                                 switch mode {
@@ -652,6 +719,41 @@ final class ZeehoOutput {
                                 }
                             }
                             guard let result else {
+                                // 只是被编码器按码率主动丢了一帧：重编一张关键帧补上，别当成故障。
+                                if lastFrameWasDropped,
+                                   let retry = buildFrame().flatMap({
+                                       encodeFrameBuffer($0, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
+                                   }) {
+                                    if retry.isKeyframe { lastKeyframeData = retry.data }
+                                    try current.sendH264(retry.data)
+                                    first = false
+                                    report(statusLabel)
+                                    reportPhase(.streaming)
+                                    continue
+                                }
+                                // 2.1.20：锁屏 / 退后台时 iOS 会回收硬编码会话，encode 连续报 -12903。
+                                // 这段时间仪表如果拉不到帧，会直接把整套投屏会话关掉——这就是
+                                // 日志里反复出现的「极核输出失败：极核会话已关闭」。
+                                // 所以只要手里还有上一帧 IDR，就原样重发一次把画面冻住，推流不断；
+                                // 每轮仍然继续尝试重建编码器，VT 恢复后立刻回到实时画面。
+                                let nowFrozen = ProcessInfo.processInfo.systemUptime
+                                if let cached = lastKeyframeData {
+                                    if frozenSince == -.infinity {
+                                        frozenSince = nowFrozen
+                                        frozenWarned = false
+                                        onLog("编码器暂不可用（锁屏/后台），改用冻结帧维持推流，画面停在上一帧")
+                                    } else if nowFrozen - frozenSince > 20, !frozenWarned {
+                                        // 2.1.21：宁可一直冻着，也不主动掐会话——掐了在仪表上就是「投屏断开」。
+                                        frozenWarned = true
+                                        onLog("冻结帧已维持 20 秒，继续顶住；解锁/回前台后自动回到实时画面")
+                                    }
+                                    try current.sendH264(cached)
+                                    first = false
+                                    report("正在投屏 · 画面冻结（\(targetFPS) FPS）")
+                                    reportPhase(.streaming)
+                                    continue
+                                }
+                                // 手上还没有任何可复用的关键帧：保留原来的 3 秒硬等首帧逻辑
                                 var recovered = buildFrame().flatMap {
                                     encodeFrameBuffer($0, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
                                 }
@@ -667,11 +769,18 @@ final class ZeehoOutput {
                                 guard active else { break }
                                 guard let recovered else { throw ZYNPGZeehoError.timeout("等待 H.264 编码画面") }
                                 try current.sendH264(recovered.data)
+                                if recovered.isKeyframe { lastKeyframeData = recovered.data }
                                 first = false
                                 report(statusLabel)
                                 reportPhase(.streaming)
                                 continue
                             }
+                            if frozenSince != -.infinity {
+                                frozenSince = -.infinity
+                                frozenWarned = false
+                                onLog("编码器已恢复，画面回到实时")
+                            }
+                            if result.isKeyframe { lastKeyframeData = result.data }
                             try current.sendH264(result.data)
                             first = false
                             report(statusLabel)
@@ -685,7 +794,11 @@ final class ZeehoOutput {
                         guard active else { break }
                         failures += 1
                         if failures <= 3 || failures % 5 == 0 {
-                            onLog("极核输出失败（第 \(failures) 次）：\(error.localizedDescription)")
+                            // 冻结帧状态下断线，说明是仪表侧主动关的会话；否则多半是本机编码/网络问题。
+                            let frozenNote = frozenSince != -.infinity ? "（此前推流一直靠冻结帧维持）" : ""
+                            onLog("极核输出失败（第 \(failures) 次）：\(error.localizedDescription)\(frozenNote)")
+                            frozenSince = -.infinity
+                            frozenWarned = false
                         }
                         report("极核连接失败：\(error.localizedDescription)（第 \(failures) 次重试中）")
                         reportPhase(.retrying)
@@ -710,6 +823,48 @@ final class ZeehoOutput {
         }
 
         private var active: Bool { lock.withLock { !cancelled } }
+
+        /// 锁屏 / 切后台 / 回前台。
+        /// 2.0.0 的实测行为是：锁屏后只出现一次 -12903，然后自己恢复、一直不断流。
+        /// 2.1.20 的做法是提前把 VideoToolbox 会话拆掉重建，结果锁屏期间重建出来的会话一直
+        /// 不可用，解码端反复 -12903，仪表上看就是断了。这里回到 2.0.0 的路径：
+        /// 后台/锁屏默认不动现有会话（soft），只有设备数据保护密钥被回收（hard）才必须重建。
+        func noteAppPhase(_ phase: ZeehoOutput.AppPhase, hard: Bool = false) {
+            queue.async { [weak self] in
+                guard let self, self.active else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                // 同一状态重复通知（willResignActive / didEnterBackground / 锁屏 会连报三次）只处理第一次。
+                guard self.lastPhase != phase, now - self.lastPhaseReset >= 2.0 else { return }
+                self.lastPhase = phase
+                self.lastPhaseReset = now
+                guard hard else {
+                    self.onLog(phase == .background
+                        ? "App 已退到后台/锁屏：保留现有 VideoToolbox 会话（2.0.0 同款路径），编码失败再重建"
+                        : "App 回到前台：VideoToolbox 会话保持不动")
+                    return
+                }
+                self.encoder?.invalidate()
+                self.encoder = nil
+                self.lastKeyframe = -.infinity
+                self.mainSlot.rebuildDecoder()
+                self.altSlot.rebuildDecoder()
+                self.onLog(phase == .background
+                    ? "设备数据保护密钥被回收：已重建 VideoToolbox 会话，编码暂时失败时用冻结帧顶住"
+                    : "App 回到前台：已重建 VideoToolbox 会话")
+            }
+        }
+
+        /// 2.1.22：运行期改帧率。锁屏/后台降到 15 FPS，抓屏与编码次数直接减半，
+        /// 压低 2.0.0 那种 264 wakeups/s 的 CPU/唤醒压力；回前台再切回用户设定值。
+        func setTargetFPS(_ fps: Int) {
+            queue.async { [weak self] in
+                guard let self, self.active else { return }
+                let clamped = max(15, min(ReceiverConfiguration.zeehoFPSMax, fps))
+                guard clamped != self.targetFPS else { return }
+                self.targetFPS = clamped
+                self.onLog("推流帧率切换：\(clamped) FPS（锁屏/后台降载）")
+            }
+        }
 
         func cancel() {
             translator.reset()
@@ -737,6 +892,7 @@ final class ZeehoOutput {
         }
 
         private func encodeFrameBuffer(_ image: CVPixelBuffer, at now: Double, forceKeyframe: Bool) -> H264EncodedFrame? {
+            lastFrameWasDropped = false
             do {
                 if encoder == nil {
                     guard now - lastEncoderCreateFailure >= 0.15 else { return nil }
@@ -760,6 +916,8 @@ final class ZeehoOutput {
                 if frame?.isKeyframe == true { lastKeyframe = now }
                 return frame
             } catch H264EncoderError.frameDropped {
+                // 限码率时 VideoToolbox 主动丢帧是正常现象，下一帧照常提交即可。
+                lastFrameWasDropped = true
                 return nil
             } catch {
                 let failedSoonAfterCreate = (encoder == nil) || (now - encoderCreatedAt < 0.25)
@@ -815,6 +973,48 @@ final class ZeehoOutput {
                 withAttributes: [.font: UIFont.systemFont(ofSize: 20, weight: .regular),
                                  .foregroundColor: UIColor(white: 1, alpha: 0.62)])
             simulatorIdleFrame = buffer
+            return buffer
+        }
+
+        /// 真机等待 CarPlay 首帧时的占位画面：没有它，仪表会认为没有媒体可拉，
+        /// iOS 侧的 7000 控制连接就一直不来。只画一次并缓存。
+        private var carPlayWaitingFrame: CVPixelBuffer?
+
+        private func carPlayWaitingFrameImage() -> CVPixelBuffer? {
+            if let cached = carPlayWaitingFrame { return cached }
+            let width = ZeehoOutput.width, height = ZeehoOutput.height
+            let size = CGSize(width: width, height: height)
+            var buffer: CVPixelBuffer?
+            let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
+            guard CVPixelBufferCreate(kCFAllocatorDefault, width, height,
+                                      kCVPixelFormatType_32BGRA, attrs, &buffer) == kCVReturnSuccess,
+                  let buffer else { return nil }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+            guard let base = CVPixelBufferGetBaseAddress(buffer),
+                  let ctx = CGContext(data: base, width: width, height: height,
+                                      bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                          | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+            ctx.translateBy(x: 0, y: CGFloat(height))
+            ctx.scaleBy(x: 1, y: -1)
+            UIGraphicsPushContext(ctx)
+            defer { UIGraphicsPopContext() }
+            UIColor(white: 0.05, alpha: 1).setFill()
+            UIBezierPath(rect: CGRect(origin: .zero, size: size)).fill()
+            let box = CGRect(x: size.width / 2 - 380, y: size.height / 2 - 96, width: 760, height: 192)
+            UIColor(white: 1, alpha: 0.05).setFill()
+            UIBezierPath(roundedRect: box, cornerRadius: 20).fill()
+            let title = "正在连接 CarPlay…"
+            (title as NSString).draw(at: CGPoint(x: box.minX + 40, y: box.minY + 46),
+                withAttributes: [.font: UIFont.systemFont(ofSize: 30, weight: .semibold),
+                                 .foregroundColor: UIColor.white])
+            let hint = "iPhone 正在建立 CarPlay 会话，仪表画面稍候"
+            (hint as NSString).draw(at: CGPoint(x: box.minX + 40, y: box.minY + 104),
+                withAttributes: [.font: UIFont.systemFont(ofSize: 20, weight: .regular),
+                                 .foregroundColor: UIColor(white: 1, alpha: 0.62)])
+            carPlayWaitingFrame = buffer
             return buffer
         }
 

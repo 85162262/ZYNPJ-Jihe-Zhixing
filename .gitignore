@@ -20,3 +20,11 @@ dist/
 dist_buildlog*/
 analysis/
 demo_seat/
+__pycache__/
+*.pyc
+out/
+build/
+Payload/
+*.ipa
+RELEASE_BODY_*.md
+*.xcarchive

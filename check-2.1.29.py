@@ -29,7 +29,6 @@ EXPECT_SYMBOLS = {
     "onRefreshListener": 1,
     "carPlayDiagnosticsText": 1,
     "exportCarPlayDiagnostics": 1,
-    "markAttached": 1,
     "lastDeviceID": 1,
     "reuseDeviceID": 1,
     "scheduleSilenceCheck": 1,
@@ -66,6 +65,10 @@ EXPECT_TEXT = [
     "0x4300 原始负载",
     "复制解卡命令",
     "launchctl reboot userspace",
+    # markAttached 是 private static 小函数，release 下会被内联，只能查 UserDefaults 键
+    "carplay.recovery.lastDeviceID",
+    "carplay.recovery.lastName",
+    "carplay.recovery.lastRotation",
 ]
 
 

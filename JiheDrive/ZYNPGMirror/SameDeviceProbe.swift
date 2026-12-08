@@ -291,6 +291,12 @@ final class SameDeviceProbe: @unchecked Sendable {
     func didConnectControl() {
         queue.async { [weak self] in
             guard let self, self.active else { return }
+            // 2.1.32：清场已经开始时接管这一条没有意义（0x4303 都发出去了），
+            // 只写日志，不要谎报「台账已归零」。
+            if self.teardownToken != nil {
+                self.log("控制连接在清场过程中到达（身份 #\(self.identityRotation)）：本轮已作废，继续重建")
+                return
+            }
             self.controlConnected = true
             self.recoveringFromAbnormalEnd = false
             CarPlayRecoveryLedger.markHealthy()
@@ -390,19 +396,19 @@ final class SameDeviceProbe: @unchecked Sendable {
                 self.finish("会话启动超时（链路=\(self.linked)，认证=\(self.authenticated)，识别=\(self.identified)）：\(self.diagnosticText())",
                     stage: "会话启动超时（链路=\(self.linked)，认证=\(self.authenticated)，识别=\(self.identified)）")
             }
-            queue.asyncAfter(deadline: .now() + lastControlTimeout) { [weak self] in
-                guard let self, self.active, self.generation == run, self.expectsLocalControl, !self.controlConnected else { return }
-                self.handleControlTimeout(run)
-            }
+            // 2.1.32：控制连接倒计时挪到 0x4301 真正发出时再起（见 startCarPlayRequests）。
+            // 原来从建端点那一刻起算，接旧账要先花 2.5 s 等 0x4304，等于平白吃掉 1/5 的耐心。
         } catch { finish("本机传输失败：\(error.localizedDescription)") }
     }
 
     private func attemptPlan(_ index: Int) -> AttemptPlan {
         switch index {
         case 0:
-            return AttemptPlan(useLoopback: true, stopTimeout: 3.0, controlTimeout: 12, repeatsStop: false)
+            // 2.1.32：第 1 轮给足 16 s。刚切进车机 Wi-Fi 时 iOS 拨回来实测要 9 s，
+            // 原来 12 s 还从建端点起算，真正留给系统的时间只剩 9 s，正好卡在门口。
+            return AttemptPlan(useLoopback: true, stopTimeout: 3.0, controlTimeout: 16, repeatsStop: false)
         case 1:
-            return AttemptPlan(useLoopback: false, stopTimeout: 4.0, controlTimeout: 12, repeatsStop: true)
+            return AttemptPlan(useLoopback: false, stopTimeout: 4.0, controlTimeout: 15, repeatsStop: true)
         case 2:
             return AttemptPlan(useLoopback: true, stopTimeout: 5.0, controlTimeout: 15, repeatsStop: true)
         default:
@@ -429,6 +435,20 @@ final class SameDeviceProbe: @unchecked Sendable {
         if !identified {
             log("iAP2 停在认证/识别层（认证=\(authenticated)，识别=\(identified)）：这不是 CarPlay 会话缓存问题，先看配件认证是否被系统拒绝")
         }
+        // 2.1.32：诊断完先留 0.8 s 观察窗再清场。10:25 那次 iOS 在超时后一秒才拨号回来，
+        // 结果连接刚到就被自己发出的 0x4303 打断——明明能连上，被清场按灭了。
+        queue.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, self.active, self.generation == run, self.expectsLocalControl else { return }
+            if self.controlConnected {
+                self.log("控制连接在清场前到达（身份 #\(self.identityRotation)）：取消本次重建，直接接上")
+                return
+            }
+            self.teardownForRebuild(stage: stageText)
+        }
+    }
+
+    /// 超时确认无误后才真正清场：发 0x4303、换身份、重建监听与 iAP2。
+    private func teardownForRebuild(stage stageText: String) {
         guard attemptIndex + 1 < maxAttempts else {
             finish("已连续用 \(maxAttempts) 个配件身份重建（本机回环与局域网交替），iPhone 仍未建立 CarPlay 控制连接。诊断：\(diagnosticText())。这次失败已记成第 \(recoveryRound + 1) 轮，下次启动会自动接着恢复；也可以点「立即重新连接」立刻再跑一轮。若连续多轮仍不行，再考虑 launchctl reboot userspace（保留越狱）或重启 iPhone。",
                 stage: stageText)
@@ -743,7 +763,7 @@ final class SameDeviceProbe: @unchecked Sendable {
                     CarPlayRecoveryLedger.markStopAcked()
                     self.log("旧会话已结束（0x4304）：同一端点重新发起 CarPlay，不再换身份")
                 } else {
-                    self.log("旧端点没有可收尾的会话（0x4304 未到）：旧账对不上，按正常轮换换身份重建")
+                    self.log("旧端点没有可收尾的会话（0x4304 未到）：不换身份，继续用端点 #\(self.identityRotation) 发起 CarPlay——iOS 的会话缓存按端点记，换新端点反而丢掉唯一可能认账的那条")
                 }
                 do { try self.startCarPlayRequests(configuration) }
                 catch { self.finish("会话请求失败：\(error)") }
@@ -773,18 +793,31 @@ final class SameDeviceProbe: @unchecked Sendable {
             : "已向 \(configuration.name)（\(address):\(configuration.port)）请求 CarPlay。请保持此 App 运行并查看 iPad 画面。",
             step: .requestingCarPlay)
         scheduleSilenceCheck()
+        scheduleControlTimeout()
+    }
+
+    /// 2.1.32：控制连接倒计时从 0x4301 发出这一秒开始算，不再从建端点算。
+    private func scheduleControlTimeout() {
+        let run = generation
+        let timeout = lastControlTimeout
+        queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            guard let self, self.active, self.generation == run, self.expectsLocalControl, !self.controlConnected else { return }
+            self.handleControlTimeout(run)
+        }
     }
 
     /// 2.1.29：0x4301 发出去 5 s 后，既没有 0x4302（系统回应），也没有控制连接，
-    /// 就是「系统没受理这次会话启动」。连续两次换身份都这样，继续换身份没有意义，直接收手。
+    /// 就是「系统没受理这次会话启动」。
+    /// 2.1.32：阈值 2 → 3。10:25 那次 iOS 慢了 9 s 才拨回来，前两轮被判成「卡死」，
+    /// 其实只是刚切网慢；连续三次、且每次都等满 15 s 才收手，才不会把慢当成死。
     private func scheduleSilenceCheck() {
         let run = generation
         queue.asyncAfter(deadline: .now() + 5.0) { [weak self] in
             guard let self, self.active, self.generation == run, self.requested, !self.controlConnected else { return }
             if self.lastReceivedID == "0x4302" { return }
             self.silentStarts += 1
-            self.log("0x4301 发出 5 s 后：没有 0x4302、没有控制连接（第 \(self.silentStarts) 次）——系统没有受理这次 CarPlay 会话启动")
-            guard self.silentStarts >= 2 else { return }
+            self.log("0x4301 发出 5 s 后：没有 0x4302、没有控制连接（第 \(self.silentStarts) 次）——系统还没受理，继续等这一轮的控制连接")
+            guard self.silentStarts >= 3 else { return }
             self.finish("CarPlay 会话启动连续 \(self.silentStarts) 次无应答：0x4301 已发、0x4302 未到、7000 控制连接未连。0xAA05 认证通过、0x1D02 识别通过、0x4300 可用通知已收到——这不是配件身份的问题，是 iPhone 侧 CarPlay 会话管理器卡住了（换 \(self.silentStarts) 个身份都一样）。请到「运行日志 → CarPlay 卡住时」按指引解卡（killall -9 SpringBoard 或 launchctl reboot userspace），回来点「立即重新连接」，App 会自动用接旧账的第一轮重跑。",
                 stage: "CarPlay 会话启动无应答（0x4302 未到）")
         }

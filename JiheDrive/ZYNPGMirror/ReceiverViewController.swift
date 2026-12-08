@@ -888,6 +888,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.log("CarPlay 会话重建：确认 RTSP 控制监听")
             self.receiver.refreshListenerIfNeeded { port in completion(port) }
         }
+        // 2.1.29：第一次控制连接超时就做一次监听器自连测试，把「本机监听器」和「iOS 不拨号」分开。
+        sameDevice.onSelfProbe = { [weak self] completion in
+            guard let self else { completion(false); return }
+            self.receiver.probeLoopback { ok in completion(ok) }
+        }
         sameDevice.onFinished = { [weak self] message in
             guard let self, !LANSimulator.isActive else { return }
             let failedIdx = self.probeStep.rawValue >= SameDeviceProbe.Step.identified.rawValue ? 2 : 1
@@ -2875,6 +2880,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     @objc private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
 
+    /// 2.1.29：解卡命令集中放一处，界面复制与失败提示共用。
+    static let unstickCommands = """
+    # ZYNPJ CarPlay 解卡（0x4301 已发、0x4302 未到、7000 连接不来时）
+    # 1) 最快：重启桌面与 CarPlay UI，几秒生效
+    killall -9 SpringBoard
+    # 2) 上面无效：用户态重启（Dopamine/roothide 下保留越狱，约 20 秒）
+    launchctl reboot userspace
+    # 3) 仍不行：整机重启 iPhone
+    """
+
     /// 2.1.28：方案第三节要的那份 CarPlay 握手日志，一次生成完整文本：
     /// iAP2 链路 / 认证 / 识别 / 0x4300·4302·4303·4304 / 会话请求 / 控制连接 /
     /// RTSP 监听器 / 会话启动超时，全部在运行日志里，再补上台账与监听器快照。
@@ -3862,6 +3877,14 @@ extension ReceiverViewController {
     private func logPage() -> SettingsPageController {
         let controller = page("运行日志") { [unowned self] in
             [
+                SettingsSection("CarPlay 卡住时", footer: "判定依据：0xAA05 认证通过、0x1D02 识别通过、0x4300 收到，但 0x4301 发出后既没有 0x4302 也没有 7000 控制连接——这是 iPhone 侧 CarPlay 会话管理器卡住，换配件身份没用。", [
+                    .info("先试（几秒）", "killall -9 SpringBoard"),
+                    .info("再试（保留越狱）", "launchctl reboot userspace"),
+                    .action("复制解卡命令", icon: ("doc.on.clipboard", .systemOrange)) { [unowned self] in
+                        UIPasteboard.general.string = Self.unstickCommands
+                        self.alert("已复制", "解卡命令已复制，在越狱机的终端（NewTerm/SSH）里执行，然后回来点「立即重新连接」。")
+                    }
+                ]),
                 SettingsSection(footer: "最近 200 条，不含 Wi-Fi 密码和 MFi 私钥。", [.view(logView)]),
                 SettingsSection(footer: "诊断报告含版本、恢复台账、RTSP 监听器状态和最近 200 条日志，可直接分享成 txt。", [
                     .action("导出 CarPlay 诊断报告", icon: ("square.and.arrow.up", .systemPurple)) { [unowned self] in

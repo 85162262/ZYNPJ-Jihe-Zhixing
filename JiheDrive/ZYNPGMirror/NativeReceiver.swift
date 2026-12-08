@@ -311,6 +311,35 @@ final class NativeReceiver {
         }
     }
 
+    /// 2.1.29：监听器自连测试——从本进程连一次 127.0.0.1:端口。
+    /// 成功说明监听器确实在 accept，「iOS 不拨号」就与我们的 RTSP 无关；
+    /// 失败说明监听器只是 bind 了某个接口或根本没在听，先把这一层修掉。
+    func probeLoopback(completion: @escaping (Bool) -> Void) {
+        queue.async { [weak self] in
+            guard let self, let port = self.listener?.port else {
+                DispatchQueue.main.async { completion(false) }
+                return
+            }
+            let connection = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+            var settled = false
+            let settle: (Bool) -> Void = { ok in
+                guard !settled else { return }
+                settled = true
+                connection.cancel()
+                DispatchQueue.main.async { completion(ok) }
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready: settle(true)
+                case .failed, .cancelled: settle(false)
+                default: break
+                }
+            }
+            connection.start(queue: self.queue)
+            self.queue.asyncAfter(deadline: .now() + 2.0) { settle(false) }
+        }
+    }
+
     func requestStopNavigation(reason: String, completion: (() -> Void)? = nil) {
         queue.async { [weak self] in
             guard let self else {

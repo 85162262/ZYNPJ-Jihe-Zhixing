@@ -22,6 +22,11 @@ struct CarPlayRecoveryLedger {
     var round: Int
     var deviceSeed: Int
     var lastStage: String
+    /// 2.1.29：上次真正拿来建端点的身份。iOS 的 CarPlay 会话缓存按端点标识记住一台「配件」，
+    /// 会话没收干净时换新身份永远对不上那条旧记录，所以下一次启动先用它回去「接旧账」。
+    var lastDeviceID: String
+    var lastName: String
+    var lastRotation: Int
     var updatedAt: Date?
 
     var summary: String {
@@ -29,6 +34,7 @@ struct CarPlayRecoveryLedger {
         if stopUnacked { parts.append("0x4303 未确认") }
         if round > 0 { parts.append("已连续 \(round) 轮未成功") }
         if deviceSeed > 0 { parts.append("下一轮身份 #\(deviceSeed)") }
+        if !lastDeviceID.isEmpty { parts.append("上次端点 #\(lastRotation) \(lastDeviceID)") }
         if !lastStage.isEmpty { parts.append("停在「\(lastStage)」") }
         return parts.joined(separator: " · ")
     }
@@ -42,7 +48,9 @@ struct CarPlayRecoveryLedger {
             if legacy {
                 let migrated = CarPlayRecoveryLedger(wasLive: true, softStop: false, stopAcked: false,
                                                     stopUnacked: false, round: 0, deviceSeed: 1,
-                                                    lastStage: "旧版单布尔台账迁移", updatedAt: Date())
+                                                    lastStage: "旧版单布尔台账迁移",
+                                                    lastDeviceID: "", lastName: "", lastRotation: 0,
+                                                    updatedAt: Date())
                 migrated.save()
                 return migrated
             }
@@ -55,6 +63,9 @@ struct CarPlayRecoveryLedger {
             round: defaults.integer(forKey: prefix + "round"),
             deviceSeed: defaults.integer(forKey: prefix + "deviceSeed"),
             lastStage: defaults.string(forKey: prefix + "lastStage") ?? "",
+            lastDeviceID: defaults.string(forKey: prefix + "lastDeviceID") ?? "",
+            lastName: defaults.string(forKey: prefix + "lastName") ?? "",
+            lastRotation: defaults.integer(forKey: prefix + "lastRotation"),
             updatedAt: defaults.object(forKey: prefix + "updatedAt") as? Date)
     }
 
@@ -67,7 +78,19 @@ struct CarPlayRecoveryLedger {
         defaults.set(round, forKey: Self.prefix + "round")
         defaults.set(deviceSeed, forKey: Self.prefix + "deviceSeed")
         defaults.set(lastStage, forKey: Self.prefix + "lastStage")
+        defaults.set(lastDeviceID, forKey: Self.prefix + "lastDeviceID")
+        defaults.set(lastName, forKey: Self.prefix + "lastName")
+        defaults.set(lastRotation, forKey: Self.prefix + "lastRotation")
         defaults.set(Date(), forKey: Self.prefix + "updatedAt")
+    }
+
+    /// 2.1.29：每次建端点前落盘。进程被杀、车断电之后，下一次启动才知道该用哪个标识回去接旧账。
+    static func markAttached(deviceID: String, name: String, rotation: Int) {
+        var ledger = load()
+        ledger.lastDeviceID = deviceID
+        ledger.lastName = name
+        ledger.lastRotation = rotation
+        ledger.save()
     }
 
     /// 控制连接真的建立：这一轮算成功，累计轮次与身份序号一起归零。
@@ -102,6 +125,10 @@ struct CarPlayRecoveryLedger {
         ledger.stopUnacked = false
         ledger.round = 0
         ledger.deviceSeed = 0
+        // 旧端点的会话已经被系统确认结束，下一次启动不必再拿它回去「接旧账」。
+        ledger.lastDeviceID = ""
+        ledger.lastName = ""
+        ledger.lastRotation = 0
         ledger.lastStage = "系统确认会话结束（0x4304）"
         ledger.save()
     }
@@ -211,6 +238,21 @@ final class SameDeviceProbe: @unchecked Sendable {
     /// 已经挂掉就就地重建，回调带回可用端口（nil = 没有监听器，按原端口继续）。
     var onRefreshListener: ((@escaping (UInt16?) -> Void) -> Void)?
 
+    /// 2.1.29：监听器自连测试。从本进程连一次 127.0.0.1:端口，成功说明监听器真的在 accept，
+    /// 「iOS 不拨号」这件事就只能记在系统头上，不用再怀疑自己的 RTSP。
+    var onSelfProbe: ((@escaping (Bool) -> Void) -> Void)?
+
+    /// 上次会话真正用过的端点身份：会话没收干净时，第 1 轮先拿它回去接旧账。
+    private var reuseDeviceID = ""
+    private var reuseName = ""
+    private var reuseRotation = 0
+    private var reusingPreviousIdentity = false
+    /// 0x4301 发出后既没有 0x4302 也没有控制连接，连续几次算「系统没受理」。
+    private var silentStarts = 0
+    private var lastSelfProbeOK: Bool?
+    /// 0x4300 可能重复到达：只允许处理一次，免得旧账清两遍、0x4301 发两轮。
+    private var carPlayRequestStarted = false
+
     deinit { transport.stop() }
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true) {
@@ -276,9 +318,17 @@ final class SameDeviceProbe: @unchecked Sendable {
         // 关键修复：异常恢复的第一轮就必须换身份。旧版 attemptIndex=0 时返回原 DeviceID，
         // 如果 iOS 把卡死的会话按原端点缓存，第一次恢复等于白跑。
         rotationBase = recoveringFromAbnormalEnd ? max(ledger.deviceSeed, 0) + 1 : 0
+        reuseDeviceID = recoveringFromAbnormalEnd ? ledger.lastDeviceID : ""
+        reuseName = ledger.lastName
+        reuseRotation = ledger.lastRotation
+        silentStarts = 0
+        lastSelfProbeOK = nil
 
         if recoveringFromAbnormalEnd {
             log("上次 CarPlay 会话没有收干净（\(ledger.summary)），本轮从第 \(recoveryRound + 1) 轮恢复开始：首个身份 #\(rotationBase)，\(rotatesName ? "配件名称同步更换" : "只换端点标识、保留原配件名；RSA 身份与配对密钥不动")")
+            if !reuseDeviceID.isEmpty {
+                log("2.1.29 接旧账：第 1 轮先用上次那个端点（#\(reuseRotation) · \(reuseDeviceID)）向系统确认旧会话还在不在，0x4304 回来才算收干净")
+            }
         }
         beginAttempt()
     }
@@ -296,11 +346,24 @@ final class SameDeviceProbe: @unchecked Sendable {
         lastPayloadSequence = nil
         linked = false; authenticated = false; identified = false
         requested = false; controlConnected = false
+        carPlayRequestStarted = false
         stopToken = nil; stopAckHandler = nil; teardownToken = nil
         lastAddressText = ""; lastReceivedID = ""; lastSentID = ""
-        identityRotation = rotationBase + attemptIndex
-        activeDeviceID = Self.rotatedDeviceID(baseDeviceID, rotation: identityRotation)
-        activeName = Self.rotatedName(baseName, rotation: identityRotation, visible: rotatesName)
+        reusingPreviousIdentity = false
+        if attemptIndex == 0, !reuseDeviceID.isEmpty {
+            // 第 1 轮不换身份，而是回到上次真正建立过会话的那个端点：iOS 的会话缓存按端点记，
+            // 只有同一个端点去问 0x4303，系统才可能认账并回 0x4304。
+            reusingPreviousIdentity = true
+            identityRotation = reuseRotation
+            activeDeviceID = reuseDeviceID
+            activeName = reuseName.isEmpty ? baseName : reuseName
+            log("第 1 轮沿用上次端点（身份 #\(identityRotation) · \(activeDeviceID)）：先确认旧会话是否还挂在系统里，再发起 CarPlay")
+        } else {
+            identityRotation = rotationBase + attemptIndex
+            activeDeviceID = Self.rotatedDeviceID(baseDeviceID, rotation: identityRotation)
+            activeName = Self.rotatedName(baseName, rotation: identityRotation, visible: rotatesName)
+        }
+        CarPlayRecoveryLedger.markAttached(deviceID: activeDeviceID, name: activeName, rotation: identityRotation)
         let plan = attemptPlan(attemptIndex)
         lastControlTimeout = plan.controlTimeout
 
@@ -352,6 +415,17 @@ final class SameDeviceProbe: @unchecked Sendable {
         guard active, generation == run, expectsLocalControl, !controlConnected else { return }
         let stageText = controlStageText()
         log("CarPlay 控制连接超时诊断（第 \(attemptIndex + 1)/\(maxAttempts) 轮 · 身份 #\(identityRotation)）：\(diagnosticText())")
+        if attemptIndex == 0, let probe = onSelfProbe {
+            probe { [weak self] ok in
+                guard let self else { return }
+                self.queue.async {
+                    self.lastSelfProbeOK = ok
+                    self.log(ok
+                        ? "监听器自连测试成功（127.0.0.1）：RTSP 监听器确实在 accept，问题不在本机监听器"
+                        : "监听器自连测试失败（127.0.0.1）：本机连自己的 7000 都连不上，先修监听器再谈 iOS")
+                }
+            }
+        }
         if !identified {
             log("iAP2 停在认证/识别层（认证=\(authenticated)，识别=\(identified)）：这不是 CarPlay 会话缓存问题，先看配件认证是否被系统拒绝")
         }
@@ -533,6 +607,7 @@ final class SameDeviceProbe: @unchecked Sendable {
         parts.append("0x4301=\(requested ? "已发" : "未发")")
         parts.append("地址=\(lastAddressText.isEmpty ? "未确定" : lastAddressText)")
         parts.append("控制连接=\(controlConnected ? "已建立" : "未建立")")
+        if let ok = lastSelfProbeOK { parts.append("监听器自连=\(ok ? "成功" : "失败")") }
         if !lastReceivedID.isEmpty { parts.append("最近收=\(lastReceivedID)") }
         if !lastSentID.isEmpty { parts.append("最近发=\(lastSentID)") }
         if let provider = diagnosticProvider {
@@ -632,12 +707,16 @@ final class SameDeviceProbe: @unchecked Sendable {
             handler?()
         case 0x4300:
             guard authenticated, identified else { throw ProtocolError.malformed("认证或识别完成前收到 CarPlay 可用通知") }
+            var dump: [String] = []
             for group in message.parameters {
                 let nested = try IAP2Parameter.parse(group.value)
+                dump.append(String(format: "%04X{%@}", group.id,
+                    nested.map { String(format: "%04X:%@", $0.id, $0.value.prefix(24).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")))
                 if let value = nested.first(where: { $0.id == 0 })?.value.first {
                     log("CarPlay 可用传输 \(group.id)：\(value)")
                 }
             }
+            log("0x4300 原始负载：\(dump.joined(separator: " "))")
             if controlConnected || (!expectsLocalControl && requested) { return }
             try beginCarPlayRequest(configuration)
         default: log(String(format: "未处理的配件消息 0x%04X", message.id))
@@ -645,7 +724,34 @@ final class SameDeviceProbe: @unchecked Sendable {
     }
 
     private func beginCarPlayRequest(_ configuration: ReceiverConfiguration) throws {
+        guard !requested, !carPlayRequestStarted else { return }
+        carPlayRequestStarted = true
+        guard reusingPreviousIdentity else {
+            try startCarPlayRequests(configuration)
+            return
+        }
+        // 沿用旧端点时先问一句「旧会话还在吗」：0x4304 回来才算真的收干净，
+        // 这一轮可以直接用同一端点重新发 0x4301，不用再回炉重建一整轮。
+        log("沿用旧端点：先发 0x4303 确认上次会话是否还挂在系统里（最多等 5 s 的 0x4304）")
+        requestSessionStop(timeout: 5.0, repeats: true) { [weak self] acked in
+            guard let self else { return }
+            self.queue.async {
+                guard self.active else { return }
+                if acked {
+                    CarPlayRecoveryLedger.markStopAcked()
+                    self.log("旧会话已结束（0x4304）：同一端点重新发起 CarPlay，不再换身份")
+                } else {
+                    self.log("旧端点没有可收尾的会话（0x4304 未到）：旧账对不上，按正常轮换换身份重建")
+                }
+                do { try self.startCarPlayRequests(configuration) }
+                catch { self.finish("会话请求失败：\(error)") }
+            }
+        }
+    }
+
+    private func startCarPlayRequests(_ configuration: ReceiverConfiguration) throws {
         guard !requested else { return }
+        reusingPreviousIdentity = false
         try requestSession(configuration)
         if expectsLocalControl {
             let run = generation
@@ -664,5 +770,21 @@ final class SameDeviceProbe: @unchecked Sendable {
             ? "已请求在 \(address):\(configuration.port) 启动 CarPlay（身份 #\(identityRotation)），会话正在等待 TCP 连接"
             : "已向 \(configuration.name)（\(address):\(configuration.port)）请求 CarPlay。请保持此 App 运行并查看 iPad 画面。",
             step: .requestingCarPlay)
+        scheduleSilenceCheck()
+    }
+
+    /// 2.1.29：0x4301 发出去 5 s 后，既没有 0x4302（系统回应），也没有控制连接，
+    /// 就是「系统没受理这次会话启动」。连续两次换身份都这样，继续换身份没有意义，直接收手。
+    private func scheduleSilenceCheck() {
+        let run = generation
+        queue.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+            guard let self, self.active, self.generation == run, self.requested, !self.controlConnected else { return }
+            if self.lastReceivedID == "0x4302" { return }
+            self.silentStarts += 1
+            self.log("0x4301 发出 5 s 后：没有 0x4302、没有控制连接（第 \(self.silentStarts) 次）——系统没有受理这次 CarPlay 会话启动")
+            guard self.silentStarts >= 2 else { return }
+            self.finish("CarPlay 会话启动连续 \(self.silentStarts) 次无应答：0x4301 已发、0x4302 未到、7000 控制连接未连。0xAA05 认证通过、0x1D02 识别通过、0x4300 可用通知已收到——这不是配件身份的问题，是 iPhone 侧 CarPlay 会话管理器卡住了（换 \(self.silentStarts) 个身份都一样）。请到「运行日志 → CarPlay 卡住时」按指引解卡（killall -9 SpringBoard 或 launchctl reboot userspace），回来点「立即重新连接」，App 会自动用接旧账的第一轮重跑。",
+                stage: "CarPlay 会话启动无应答（0x4302 未到）")
+        }
     }
 }

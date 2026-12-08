@@ -1647,6 +1647,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             alert("请先停止投屏", "停止后才能切换或重连绑定的 Wi-Fi。")
             return
         }
+        // 用户手动点名要连热点：允许再弹一次系统「加入 Wi-Fi」
+        hotspotJoinDenied = false
         applyWiFiPreset(preset)
         let password = (try? WiFiCredentials.password(for: preset.ssid)) ?? (passwordField.text ?? "")
         if !preset.isOpen && password.isEmpty {
@@ -2393,7 +2395,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func waitForLocalNetwork(autoTriggered: Bool = false, triggerReason: String? = nil) {
         waitingForNetwork = true
-        hotspotJoinDenied = false
+        // 2.1.31：不再在这里重置 hotspotJoinDenied —— 用户取消过一次就整个进程都不再弹，
+        // 想重新连热点走「连接绑定 Wi-Fi」按钮（那条是明着问的）。
         lastAutoWakeTimeoutAt = nil
         lastAutoWakeTriggerReason = nil
         setEditing(false)

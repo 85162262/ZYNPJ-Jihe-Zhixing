@@ -572,7 +572,7 @@ final class CarPlayMediaSession {
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
             return true
         } catch {
-            pendingCommands.removeAll { $0.cseq == seq }
+            pendingCommands.removeAll { $0.cseq == cseq }
             onLog?("\(label)写入失败：\(error)")
             event.stop()
             return false

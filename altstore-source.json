@@ -22,6 +22,14 @@
       "screenshots": [],
       "versions": [
         {
+          "version": "2.1.42",
+          "date": "2026-12-12T13:11:11Z",
+          "localizedDescription": "车辆页动作栏下面新增一张入口卡（车辆数据 · OBD 模块 · 控制器 · 保护板），右侧小圆点就是 485 链路的实时状态：绿=连着、灰=未连/未绑定。点进去是全屏页，顶部三段切换： 数据取自 OBD 管理器新增的 currentVehicleState()：解码后的整份 ZeehoVehicleState 与 telemetry 在同一把锁里写入，页面 0.5 秒取一次，不会读到半帧。页面上都…",
+          "downloadURL": "https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/download/v2.1.42/ZYNPJ-Jihe-v2.1.42-unsigned.ipa",
+          "size": 16942494,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "2.1.41",
           "date": "2026-12-12T12:15:34Z",
           "localizedDescription": "不是手机、TrollStore 或 ldid 的问题，是包的问题。 TrollStore 装 .tipa 时会跑两次 ldid： ldid -s 会递归签名 App 里所有嵌套 bundle，正则匹配 PlugIns/.appex 与 Frameworks/.framework，逐个读该 bundle 的 Info.plist 取 CFBundleExecutable；取不到就打印这句话并 exi…",

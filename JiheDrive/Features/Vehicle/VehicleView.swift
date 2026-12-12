@@ -45,6 +45,7 @@ struct VehicleView: View {
     @State private var showMessages = false
     @State private var showCushionConfirm = false
     @State private var showRangeData = false
+    @State private var showVehicleData = false
     @State private var pinningHero = false
     @State private var cameraReset = 0
     @State private var didResetForScroll = false
@@ -135,6 +136,9 @@ struct VehicleView: View {
         }
         .sheet(isPresented: $showMessages) {
             MessageInboxView(store: messages)
+        }
+        .sheet(isPresented: $showVehicleData) {
+            VehicleDataView()
         }
         .sheet(isPresented: $showRangeData) {
             RangeDataSheet(store: rangeStore, bms: bmsLive, saveCurrent: {
@@ -594,6 +598,7 @@ struct VehicleView: View {
                 onOpenCharge: { showChargeCenter = true }
             )
             actionDock(vehicle)
+            VehicleDataEntryCard { showVehicleData = true }
             if vehicle.isShared {
                 sharedHint
             }

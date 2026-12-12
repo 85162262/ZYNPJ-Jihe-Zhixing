@@ -79,6 +79,9 @@ final class ZeehoOBDBleManager: NSObject, CBCentralManagerDelegate, CBPeripheral
     private var _boundName: String?
     private var _discovered: [DiscoveredDevice] = []
     private var _telemetry: ZeehoVehicleTelemetry = .empty
+    /// 车辆数据页用的全量解码状态（motor / bms / lithiumBms / dash / range / tbox / tpms）。
+    /// 与 `_telemetry` 在同一把锁里写入，读侧不会看到半帧数据。
+    private var _vehicleState = ZeehoVehicleState()
     private var _totalFrames = 0
     private var _sumFailures = 0
     private var _lastAddr: UInt8?
@@ -112,6 +115,11 @@ final class ZeehoOBDBleManager: NSObject, CBCentralManagerDelegate, CBPeripheral
 
     func currentTelemetry() -> ZeehoVehicleTelemetry {
         lock.withLock { _telemetry }
+    }
+
+    /// 车辆数据页用：全量解码状态（`0x59` 控制器、`0x49`/`0x51` 保护板、`0x81` 仪表、`0x41` 续航、`0x89` TBOX、`0x8D` 胎压）。
+    func currentVehicleState() -> ZeehoVehicleState {
+        lock.withLock { _vehicleState }
     }
 
     func currentConnectionSummary() -> (telemetry: ZeehoVehicleTelemetry, connected: Bool, boundName: String?) {
@@ -302,12 +310,43 @@ final class ZeehoOBDBleManager: NSObject, CBCentralManagerDelegate, CBPeripheral
                 self._boundName = nil
                 self._connectionState = .unbound
                 self._telemetry = .empty
+                self._vehicleState = ZeehoVehicleState()
                 self._totalFrames = 0
                 self._sumFailures = 0
                 self._lastAddr = nil
                 self._lastError = nil
             }
             self.log("已断开并解绑 OBD 蓝牙设备")
+            self.emitSnapshotNowOnQueue()
+        }
+    }
+
+    /// 车辆数据页的「断开连接」：只断当前链路，保留绑定，下次进 App 或点「重新连接」还能自动回来。
+    func disconnectKeepingBinding() {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            self.reconnectWork?.cancel()
+            self.reconnectWork = nil
+            self.scanConnectTimeoutWork?.cancel()
+            self.scanConnectTimeoutWork = nil
+            self.shouldAutoConnect = false
+            self.manualScanRequested = false
+            self.reconnectAttempt = 0
+            self.stopScanInternalOnQueue()
+
+            if let p = self.connectedPeripheral ?? self.pendingPeripheral {
+                self.userDisconnecting = true
+                self.central?.cancelPeripheralConnection(p)
+            }
+            self.connectedPeripheral = nil
+            self.pendingPeripheral = nil
+            self.writeChar = nil
+            self.notifyChar = nil
+
+            self.lock.withLock {
+                self._connectionState = self._boundUUID == nil ? .unbound : .disconnected
+            }
+            self.log("已断开 OBD 蓝牙连接（保留绑定）")
             self.emitSnapshotNowOnQueue()
         }
     }
@@ -695,6 +734,7 @@ final class ZeehoOBDBleManager: NSObject, CBCentralManagerDelegate, CBPeripheral
 
         lock.withLock {
             _telemetry = telemetry
+            _vehicleState = decoder.currentState
             _totalFrames = framesCount
             _sumFailures = failuresCount
             _lastAddr = lastAddr

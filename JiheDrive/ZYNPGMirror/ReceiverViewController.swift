@@ -120,6 +120,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var previewPump: CarPlayPreviewPump?
     private var previewVisible = false
     private var previewCoveredByFullScreen = false
+    private var previewWidthConstraint: NSLayoutConstraint?
 
     // Bottom thumb-friendly action buttons
     private let startButton = UIButton(type: .system)
@@ -242,7 +243,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        heroBanner.resume()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -278,7 +278,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        heroBanner.pause()
         // 全屏预览盖住本页时由它自己管画面，不要停。
         guard !previewCoveredByFullScreen else { return }
         previewPump?.stop()
@@ -375,9 +374,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func buildMainLayout() {
-        // 1. Hero status section with single-play GMAN animation banner
-        heroBanner.translatesAutoresizingMaskIntoConstraints = false
-        heroBanner.heightAnchor.constraint(equalToConstant: 164).isActive = true
+        // 1. Hero status section
+        // 2.1.39：原来的 GMAN 动画横幅整块去掉，这块位置让给 CarPlay 画面
+        // （未投屏时卡片折叠，只留状态文字，不再占 164pt 空位）。
+        configurePreviewCard()
+        previewCard.isHidden = true
 
         statusLabel.font = .systemFont(ofSize: 24, weight: .bold)
         statusLabel.textAlignment = .center
@@ -410,13 +411,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroVersionLabel.text = Self.shortVersionText()
         heroVersionLabel.accessibilityLabel = "应用版本 \(Self.shortVersionText())"
 
-        let heroStack = UIStackView(arrangedSubviews: [heroBanner, statusLabel, modeBadgeContainer, heroVersionLabel])
+        let heroStack = UIStackView(arrangedSubviews: [previewCard, statusLabel, modeBadgeContainer, heroVersionLabel])
         heroStack.axis = .vertical
         heroStack.alignment = .center
         heroStack.spacing = 8
-        heroStack.setCustomSpacing(14, after: heroBanner)
+        heroStack.setCustomSpacing(14, after: previewCard)
         heroStack.setCustomSpacing(6, after: modeBadgeContainer)
-        heroBanner.widthAnchor.constraint(equalTo: heroStack.widthAnchor).isActive = true
+        // 卡片隐藏时这条约束也要停用，否则和 UIStackView 给隐藏子视图的零宽约束打架。
+        previewWidthConstraint = previewCard.widthAnchor.constraint(equalTo: heroStack.widthAnchor)
 
         // 2. Live 4-step connection stepper card
         configureStepsCard()
@@ -428,20 +430,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         configureControlCard()
         controlCard.isHidden = true
 
-        // 4b. 2.1.38 手机端 CarPlay 画面 + 触控 + 应用市场入口
-        configurePreviewCard()
-        previewCard.isHidden = true
-
         // 5. Primary & secondary thumb actions
         startButton.heightAnchor.constraint(equalToConstant: 52).isActive = true
         startButton.addTarget(self, action: #selector(toggleReceiver), for: .touchUpInside)
 
-        let pillFont = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
-        let pillInsets = NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)
+        let pillFont = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let pillInsets = NSDirectionalEdgeInsets(top: 7, leading: 4, bottom: 7, trailing: 4)
         let symConfig = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
 
         var scanConfig = UIButton.Configuration.tinted()
-        scanConfig.title = "扫码绑车"
+        scanConfig.title = "扫码"
         scanConfig.image = UIImage(systemName: "qrcode.viewfinder", withConfiguration: symConfig)
         scanConfig.imagePadding = 5
         scanConfig.cornerStyle = .capsule
@@ -453,7 +451,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         scanWiFiButton.addTarget(self, action: #selector(presentWiFiQRScanner), for: .touchUpInside)
 
         var reconnectConfig = UIButton.Configuration.tinted()
-        reconnectConfig.title = "连接热点"
+        reconnectConfig.title = "热点"
         reconnectConfig.image = UIImage(systemName: "wifi", withConfiguration: symConfig)
         reconnectConfig.imagePadding = 5
         reconnectConfig.cornerStyle = .capsule
@@ -465,7 +463,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         reconnectWiFiButton.addTarget(self, action: #selector(connectLastBoundWiFi), for: .touchUpInside)
 
         var keyConfig = UIButton.Configuration.tinted()
-        keyConfig.title = "把件按键"
+        keyConfig.title = "按键"
         keyConfig.image = UIImage(systemName: "gamecontroller.fill", withConfiguration: symConfig)
         keyConfig.imagePadding = 5
         keyConfig.cornerStyle = .capsule
@@ -479,7 +477,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         keyConfigButton.addTarget(self, action: #selector(openHandlebarKeyConfig), for: .touchUpInside)
 
         var marketConfig = UIButton.Configuration.tinted()
-        marketConfig.title = "应用市场"
+        marketConfig.title = "市场"
         marketConfig.image = UIImage(systemName: "square.grid.2x2.fill", withConfiguration: symConfig)
         marketConfig.imagePadding = 5
         marketConfig.cornerStyle = .capsule
@@ -522,7 +520,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         versionFooterLabel.setContentHuggingPriority(.required, for: .vertical)
         versionFooterLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
-        let mainStack = UIStackView(arrangedSubviews: [heroStack, stepsCard, statusTilesStack, previewCard, controlCard, actionStack])
+        let mainStack = UIStackView(arrangedSubviews: [heroStack, stepsCard, statusTilesStack, controlCard, actionStack])
         mainStack.axis = .vertical
         mainStack.spacing = 16
         mainStack.setCustomSpacing(20, after: heroStack)
@@ -847,6 +845,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let shouldShow = streaming || (running && host.isActive)
         if previewCard.isHidden == shouldShow {
             previewCard.isHidden = !shouldShow
+            previewWidthConstraint?.isActive = shouldShow
         }
         let market = host.isActive
         let wantTitle = market ? "退出市场" : "进应用市场"
@@ -2810,7 +2809,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func becameActive() {
-        if viewIfLoaded?.window != nil { heroBanner.resume() }
         audioRouteManager.refresh(logChange: false)
         startIdleNetworkPoller()
         refreshDetectedSSIDSilently()
@@ -2826,7 +2824,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func foregrounded() {
-        if viewIfLoaded?.window != nil { heroBanner.resume() }
         audioRouteManager.refresh(logChange: false)
         startIdleNetworkPoller()
         refreshDetectedSSIDSilently()
@@ -2839,7 +2836,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func backgrounded() {
-        heroBanner.pause()
         stopIdleNetworkPoller()
         // 后台不再刷手机画面，省解码和显示开销；回前台自动恢复。
         previewPump?.stop()

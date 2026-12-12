@@ -1,3 +1,4 @@
+import CoreVideo
 import Darwin
 import Foundation
 import Network

@@ -192,7 +192,7 @@ struct VehicleDataView: View {
                 Field(label: "电机转速", value: state.motor?.rpm.map { "\($0)" } ?? "--", unit: "rpm"),
                 Field(label: "转把开度", value: state.motor.map { "\($0.throttlePercent)" } ?? "--", unit: "%"),
                 Field(label: "辅温", value: f1(state.motor?.motorTempC), unit: "°C"),
-                Field(label: "巡航目标", value: state.motor?.cruiseTargetSpeedKmh.map { "\(Int($0))" } ?? "--", unit: "km/h")
+                Field(label: "巡航设定", value: cruiseSetText, unit: cruiseUnit)
             ])
             section("电池组", [
                 Field(label: "电池 SOC", value: f1(bms?.soc), unit: "%"),
@@ -218,6 +218,7 @@ struct VehicleDataView: View {
             section("故障与原始", [
                 Field(label: "故障码", value: dtcText),
                 Field(label: "[20]原值", value: state.dash.map { "\($0.rawByte20)" } ?? "--"),
+                Field(label: "[28]原值", value: motorByte28Text),
                 Field(label: "总帧数", value: "\(snapshot.totalFrames)"),
                 Field(label: "校验失败", value: "\(snapshot.sumFailures)"),
                 Field(label: "末帧地址", value: snapshot.lastAddr.map { String(format: "0x%02X", $0) } ?? "--"),
@@ -348,7 +349,7 @@ struct VehicleDataView: View {
             ])
             section("限速与版本", [
                 Field(label: "限速反馈", value: state.motor?.speedLimitFeedbackKmh.map { "\($0)" } ?? "--", unit: "km/h"),
-                Field(label: "巡航目标", value: f0(state.motor?.cruiseTargetSpeedKmh), unit: "km/h"),
+                Field(label: "巡航设定", value: cruiseSetText, unit: cruiseUnit),
                 Field(label: "矩阵版本", value: state.motor.map { "\($0.matrixVers)" } ?? "--"),
                 Field(label: "驾驶模式码", value: state.motor.map { "\($0.drivingMode3)" } ?? "--"),
                 Field(label: "故障等级", value: "\(state.motor?.sysFaultLevel ?? 0)",
@@ -473,6 +474,24 @@ struct VehicleDataView: View {
 
     private var bms: ZeehoBmsState? { state.bms }
     private var lithium: ZeehoLithiumBmsState? { state.lithiumBms }
+
+    /// 0x59[28] 是控制器的「巡航设定速度」（1 km/h），不是当前目标速度。
+    /// 未激活巡航时它也常驻上报默认/记忆值（出厂与常见设定都是 10），
+    /// 只有 0xFF 才表示无效 —— 所以停车时读到 10 是正常的，不该显示成车速。
+    private var cruiseSetText: String {
+        guard (state.motor?.isCruise ?? false),
+              let value = state.motor?.cruiseTargetSpeedKmh else { return "--" }
+        return "\(Int(value))"
+    }
+
+    private var cruiseUnit: String? {
+        (state.motor?.isCruise ?? false) ? "km/h" : nil
+    }
+
+    private var motorByte28Text: String {
+        guard let value = state.motor?.cruiseTargetSpeedKmh else { return "0xFF" }
+        return "\(Int(value))"
+    }
 
     private var modeText: String {
         guard let mode = state.motor?.driveMode else { return "--" }

@@ -22,6 +22,14 @@
       "screenshots": [],
       "versions": [
         {
+          "version": "2.1.43",
+          "date": "2026-12-12T13:40:10Z",
+          "localizedDescription": "2.1.42 结构对、皮肤不对：浅灰页面 + 白卡片、字号偏小。这版逐项对齐原版——纯白页面底 + #F2F2F7 浅灰字段块、分组标题 17pt 半粗主色、字段值 21pt 半粗、四摘要 21pt、分段控件改浅灰槽 + 白胶囊轻阴影。分组顺序照原版：实时车况 → 电池组 → 里程与状态 → 故障与原始。 - 补 [20]原值：协议层给 0x81 仪表帧加 rawByte20（p[20]） - 电…",
+          "downloadURL": "https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/download/v2.1.43/ZYNPJ-Jihe-v2.1.43-unsigned.ipa",
+          "size": 16939709,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "2.1.42",
           "date": "2026-12-12T13:11:11Z",
           "localizedDescription": "车辆页动作栏下面新增一张入口卡（车辆数据 · OBD 模块 · 控制器 · 保护板），右侧小圆点就是 485 链路的实时状态：绿=连着、灰=未连/未绑定。点进去是全屏页，顶部三段切换： 数据取自 OBD 管理器新增的 currentVehicleState()：解码后的整份 ZeehoVehicleState 与 telemetry 在同一把锁里写入，页面 0.5 秒取一次，不会读到半帧。页面上都…",

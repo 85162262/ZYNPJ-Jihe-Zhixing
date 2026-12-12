@@ -183,7 +183,7 @@ struct VehicleDataView: View {
         VStack(spacing: 18) {
             deviceCard
             section("实时车况", [
-                Field(label: "车速", value: f1(state.motor?.speedRealKmh), unit: "km/h"),
+                Field(label: "实速(0x59)", value: f1(state.motor?.speedRealKmh), unit: "km/h"),
                 Field(label: "行驶档", value: state.motor?.driveGear ?? "--"),
                 Field(label: "模式档", value: modeText),
                 Field(label: "运行态", value: runStateText),
@@ -191,7 +191,8 @@ struct VehicleDataView: View {
                 Field(label: "母线功率", value: f0(state.motor?.busPowerW), unit: "W"),
                 Field(label: "电机转速", value: state.motor?.rpm.map { "\($0)" } ?? "--", unit: "rpm"),
                 Field(label: "转把开度", value: state.motor.map { "\($0.throttlePercent)" } ?? "--", unit: "%"),
-                Field(label: "辅温", value: f1(state.motor?.motorTempC), unit: "°C")
+                Field(label: "辅温", value: f1(state.motor?.motorTempC), unit: "°C"),
+                Field(label: "巡航目标", value: state.motor?.cruiseTargetSpeedKmh.map { "\(Int($0))" } ?? "--", unit: "km/h")
             ])
             section("电池组", [
                 Field(label: "电池 SOC", value: f1(bms?.soc), unit: "%"),
@@ -206,6 +207,8 @@ struct VehicleDataView: View {
                 Field(label: "续航里程", value: rangeText, unit: "km"),
                 Field(label: "总里程", value: f1(state.dash?.totalDistanceKm), unit: "km"),
                 Field(label: "表显车速", value: f1(state.dash?.dashSpeedKmh), unit: "km/h"),
+                Field(label: "表显保持", value: (state.dash?.speedHold ?? false) ? "保持上一帧" : "实时",
+                      tint: (state.dash?.speedHold ?? false) ? Theme.orange : Theme.label),
                 Field(label: "小计(原值)", value: state.dash.map { "\($0.tripRaw)" } ?? "--"),
                 Field(label: "龙头锁", value: lockText(state.dash?.steeringLock)),
                 Field(label: "整车锁", value: lockText(state.dash?.vehicleLock)),

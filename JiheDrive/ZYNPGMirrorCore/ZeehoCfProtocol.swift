@@ -697,12 +697,20 @@ public struct ZeehoVehicleState: Equatable, Sendable {
         let tboxFresh = isTboxOnline(at: now)
         let bms51Fresh = lastBms51At > 0 && abs(now - lastBms51At) <= Self.staleInterval
 
-        // 车速优先级（对齐 Ae5CfMapper）：DASH 表显 > 0x59[0:1] 实速 > [28] 巡航量
+        // 车速优先级：0x59[0:1] 控制器实速（含 0）> 0x81[4:5] 表显（非保持态）> [28] 巡航目标（仅巡航激活）
+        //
+        // 两处旧坑：
+        // 1) 0 是合法车速，不能用 “> 0” 当有效性判据。停车时 0x59[0:1]=0，
+        //    旧逻辑会回落到 [28] 巡航目标（上次设定值，常见 10），车不动也显示 10 km/h。
+        // 2) 0x81[4:5]=0xFFFF 是“保持上一帧”，此时 dashSpeedKmh 是历史值，不能当当前车速；
+        //    车机表盘本身也有惯性平滑，所以控制器实速优先，表显只作兜底。
         let speed: Double?
-        if dashFresh, let ds = dash?.dashSpeedKmh, ds > 0 {
+        if motorFresh, let rs = motor?.speedRealKmh {
+            speed = rs
+        } else if dashFresh, let ds = dash?.dashSpeedKmh, !(dash?.speedHold ?? false) {
             speed = ds
-        } else if motorFresh, let rs = motor?.speedRealKmh {
-            speed = rs > 0 ? rs : (motor?.cruiseTargetSpeedKmh ?? rs)
+        } else if motorFresh, (motor?.isCruise ?? false), let cs = motor?.cruiseTargetSpeedKmh {
+            speed = cs
         } else {
             speed = motor?.speedRealKmh ?? dash?.dashSpeedKmh
         }

@@ -1,4 +1,4 @@
-# ZYNPJ 极核智行 · 2.1.37（导出闪退修复 + 融合地图）
+# ZYNPJ 极核智行 · 2.1.41（修 TrollStore 175 + 订阅软件源）
 
 极核（ZEEHO）AE5i Pro 车主的自用 iOS 客户端。外壳沿用阿龙 `along-zhuan-yong` 的四 Tab，第二页整体替换为 ZYNPG 的同机 CarPlay 接收与极核仪表推流，保留 BMS 电池页，并把红果 Go 核心静态链接进主二进制。
 
@@ -24,11 +24,11 @@ https://raw.githubusercontent.com/85162262/ZYNPJ-Jihe-Zhixing/main/altstore-sour
 
 | 项目 | 内容 |
 |---|---|
-| 当前版本 | **2.1.37 (build 44) · 稳定** |
-| 安装包 | [Releases · v2.1.37](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.37) |
-| IPA | `ZYNPJ-Jihe-v2-unsigned.ipa` |
-| 大小 | 16,796,426 字节 |
-| SHA-256 | `4E49A8E14890247738289A449B69C7713CB7682A27588F06A561E31386B57FE5` |
+| 当前版本 | **2.1.41 (build 49) · 稳定** |
+| 安装包 | [Releases · v2.1.41](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.41) |
+| IPA | `ZYNPJ-Jihe-v2.1.41-unsigned.ipa`（另有 `.tipa` 同包） |
+| 大小 | 16,840,980 字节 |
+| SHA-256 | `23BD26B335E5C9B08E282FF4F8534F207E63026DD4D3CB6158357C8E34519319` |
 | 验收基线 | [v2.1.30](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.30)（build 37，恢复链路定稿） |
 | 上一稳定版 | [v2.1.15](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.15)（CarPlay 会话自动重建第一版） |
 | 系统 | iOS 16.0 起，仅 iPhone，arm64 |
@@ -78,7 +78,19 @@ IPA 为无签名包，需要 TrollStore、Sideloadly、AltStore 等工具自签�
 
 ## 更新日志
 
-### 2.1.37（build 44，2026-12-08，当前 Latest）
+### 2.1.41（build 49，2026-12-12，当前 Latest）
+
+修 TrollStore 装不上的 **175**：包内 Widget 扩展 `PlugIns/JiheDriveWidget.appex/Info.plist` 缺 `CFBundleExecutable` / `CFBundlePackageType`，`ldid -s` 递归签名到 `.appex` 时 `exit(1)`。打包步骤现在遍历所有 `.appex` / `.framework` 补键并断言，缺键直接让构建失败；Widget plist 版本号同步到 2.1.41 (49)。同时上线 AltStore 软件源（见上文）。构建 run `48971426030`，16,840,980 B，`check-2.1.41` PASS（Widget 三键 + 7 符号 + 主二进制 0755）。
+
+### 2.1.40（build 48，2026-12-12）
+
+应用市场画面支持手机点按：市场列表、红果频道、网格、榜单、详情菜单都按界面几何命中，不再一律走 CarPlay HID；驾驶控制键从底部 tab 栏下方移到投屏画面正下方。构建 run `48968577770`，16,840,998 B，`check-2.1.40` 14 项 PASS。
+
+### 2.1.39（build 47）、2.1.38（build 46）
+
+首页顶部换成 CarPlay 画面卡片、去掉 GMAN 黑框横幅；手机端 CarPlay 预览 + 触控回传 + 「进应用市场」入口。
+
+### 2.1.37（build 44，2026-12-08）
 
 导出诊断不再弹系统分享面板：iOS 16 上 `UIActivityViewController` 的 ShareSheet XPC 会同步卡住主线程，10 s 后被 watchdog 以 `0x8BADF00D` 杀掉（17:23 ips）。改为写 `Documents/诊断导出/` + 普通弹窗（复制全部 / 打开文件 App），实测可用。副屏 111 首个配置记录为 0 字节时不再判死通道（参数集随首个关键帧带内下发），实车 `副屏 111 首帧头部：00 00 00 01 27 …` → `极核副屏 111首帧解码成功：1024×600` → `副屏地图 111 已收到实时地图画面（帧 #16）`。融合底图改为自动：副屏 1.5 s 无新帧就用 CarPlay 主屏（高德/百度在 CarPlay 里跑时即为其地图）。构建 run `48030618174`，16,810,859 B，`check-2.1.37` PASS（3 符号 + 9 文案 + 旧分享面板 0 次）。
 

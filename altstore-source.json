@@ -22,6 +22,14 @@
       "screenshots": [],
       "versions": [
         {
+          "version": "2.1.45",
+          "date": "2026-12-12T15:42:27Z",
+          "localizedDescription": "这个字节是控制器里的巡航设定 / 记忆值，单位 1 km/h，0xFF 表示无效。AE5 出厂默认 10 km/h，所以停车、没开巡航，它也一直报 10。 判断依据： - 与 cruiseBtn（0x59[25] & 0x08）同帧上报，位置在巡航参数区 - 量纲是整数 km/h，不是 [0:1] 实速那种 0.1 精度 - 停车 / 脚撑放下 / 重连都不变，是持久化设定 - 该格改名 「巡航设…",
+          "downloadURL": "https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/download/v2.1.45/ZYNPJ-Jihe-v2.1.45-unsigned.ipa",
+          "size": 16942014,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "2.1.44",
           "date": "2026-12-12T14:19:35Z",
           "localizedDescription": "不是协议偏移错，是「车速该信谁」判错了。0x59[0:1] 控制器实速停车时确实是 0，但旧代码两处都不认 0： 1. rs > 0 ? rs : cruiseTarget —— 实速为 0 时回落到 0x59[28] 巡航目标，那格残留上次设定值（常是 10） 2. ds > 0 —— 0x81[4:5]=0xFFFF 表示「保持上一帧」，dashSpeedKmh 是历史值，被当成当前车速一直沿…",

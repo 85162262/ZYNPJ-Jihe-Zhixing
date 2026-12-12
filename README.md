@@ -1,4 +1,4 @@
-# ZYNPJ 极核智行 · 2.1.41（修 TrollStore 175 + 订阅软件源）
+# ZYNPJ 极核智行 · 2.1.42（首页「车辆数据」三页）
 
 极核（ZEEHO）AE5i Pro 车主的自用 iOS 客户端。外壳沿用阿龙 `along-zhuan-yong` 的四 Tab，第二页整体替换为 ZYNPG 的同机 CarPlay 接收与极核仪表推流，保留 BMS 电池页，并把红果 Go 核心静态链接进主二进制。
 
@@ -24,11 +24,11 @@ https://raw.githubusercontent.com/85162262/ZYNPJ-Jihe-Zhixing/main/altstore-sour
 
 | 项目 | 内容 |
 |---|---|
-| 当前版本 | **2.1.41 (build 49) · 稳定** |
-| 安装包 | [Releases · v2.1.41](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.41) |
-| IPA | `ZYNPJ-Jihe-v2.1.41-unsigned.ipa`（另有 `.tipa` 同包） |
-| 大小 | 16,840,980 字节 |
-| SHA-256 | `23BD26B335E5C9B08E282FF4F8534F207E63026DD4D3CB6158357C8E34519319` |
+| 当前版本 | **2.1.42 (build 50) · 稳定** |
+| 安装包 | [Releases · v2.1.42](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.42) |
+| IPA | `ZYNPJ-Jihe-v2.1.42-unsigned.ipa`（另有 `.tipa` 同包） |
+| 大小 | 16,942,494 字节 |
+| SHA-256 | `A2559051C52A34798AACAE3411EF072F9A7D52A92A03684175A48DFF6A1C916A` |
 | 验收基线 | [v2.1.30](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.30)（build 37，恢复链路定稿） |
 | 上一稳定版 | [v2.1.15](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.15)（CarPlay 会话自动重建第一版） |
 | 系统 | iOS 16.0 起，仅 iPhone，arm64 |
@@ -78,7 +78,11 @@ IPA 为无签名包，需要 TrollStore、Sideloadly、AltStore 等工具自签�
 
 ## 更新日志
 
-### 2.1.41（build 49，2026-12-12，当前 Latest）
+### 2.1.42（build 50，2026-12-12，当前 Latest）
+
+车辆页动作栏下新增「车辆数据」入口卡，点进去是 OBD 模块 / 控制器 / 保护板 三页：OBD 页复刻设备卡 + 车速·电量·档位·续航摘要 + 实时车况/电池组/里程与状态/原始诊断四组网格；控制器页走 `0x59`（母线电压电流功率、控制器与电机温度、转速、转把、扭矩、挡位开关、限速、DTC）；保护板页走 `0x49`/`0x51`（SOC、总压、电流、SoE、充电状态、SOH、循环、电芯温度、平台/容量代码）。OBD 管理器新增 `currentVehicleState()` 暴露全量解码状态，另加 `disconnectKeepingBinding()`——断开不再顺带解绑。构建 run `48977155930`，16,942,494 B，`check-2.1.42` PASS。
+
+### 2.1.41（build 49，2026-12-12）
 
 修 TrollStore 装不上的 **175**：包内 Widget 扩展 `PlugIns/JiheDriveWidget.appex/Info.plist` 缺 `CFBundleExecutable` / `CFBundlePackageType`，`ldid -s` 递归签名到 `.appex` 时 `exit(1)`。打包步骤现在遍历所有 `.appex` / `.framework` 补键并断言，缺键直接让构建失败；Widget plist 版本号同步到 2.1.41 (49)。同时上线 AltStore 软件源（见上文）。构建 run `48971426030`，16,840,980 B，`check-2.1.41` PASS（Widget 三键 + 7 符号 + 主二进制 0755）。
 

@@ -87,13 +87,11 @@ final class CarPlayPreviewView: UIView {
                                                        sampleTiming: &timing,
                                                        sampleBufferOut: &sample) == noErr,
               let sample else { return }
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
-           CFArrayGetCount(attachments) > 0 {
-            let raw = CFArrayGetValueAtIndex(attachments, 0)
-            let dict = unsafeBitCast(raw, to: CFMutableDictionary.self)
-            CFDictionarySetValue(dict,
-                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) {
+            let list = attachments as NSArray
+            if let first = list.firstObject as? NSMutableDictionary {
+                first[kCMSampleAttachmentKey_DisplayImmediately as String] = true
+            }
         }
         if displayLayer.status == .failed {
             displayLayer.flush()

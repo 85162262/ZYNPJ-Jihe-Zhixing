@@ -482,6 +482,8 @@ public struct ZeehoDashState: Equatable, Sendable {
     public var dtcDash: UInt8
     public var matrixVersion: UInt8?
     public var powerState: UInt8?
+    /// `0x81[20]` 原始字节，车辆数据页的「[20]原值」。
+    public var rawByte20: UInt8
     public var timestamp: TimeInterval
 
     public init(
@@ -505,6 +507,7 @@ public struct ZeehoDashState: Equatable, Sendable {
         dtcDash: UInt8 = 0,
         matrixVersion: UInt8? = nil,
         powerState: UInt8? = nil,
+        rawByte20: UInt8 = 0,
         timestamp: TimeInterval
     ) {
         self.totalDistanceKm = totalDistanceKm
@@ -527,6 +530,7 @@ public struct ZeehoDashState: Equatable, Sendable {
         self.dtcDash = dtcDash
         self.matrixVersion = matrixVersion
         self.powerState = powerState
+        self.rawByte20 = rawByte20
         self.timestamp = timestamp
     }
 }
@@ -693,12 +697,20 @@ public struct ZeehoVehicleState: Equatable, Sendable {
         let tboxFresh = isTboxOnline(at: now)
         let bms51Fresh = lastBms51At > 0 && abs(now - lastBms51At) <= Self.staleInterval
 
-        // 车速优先级（对齐 Ae5CfMapper）：DASH 表显 > 0x59[0:1] 实速 > [28] 巡航量
+        // 车速优先级：0x59[0:1] 控制器实速（含 0）> 0x81[4:5] 表显（非保持态）> [28] 巡航目标（仅巡航激活）
+        //
+        // 两处旧坑：
+        // 1) 0 是合法车速，不能用 “> 0” 当有效性判据。停车时 0x59[0:1]=0，
+        //    旧逻辑会回落到 [28] 巡航目标（上次设定值，常见 10），车不动也显示 10 km/h。
+        // 2) 0x81[4:5]=0xFFFF 是“保持上一帧”，此时 dashSpeedKmh 是历史值，不能当当前车速；
+        //    车机表盘本身也有惯性平滑，所以控制器实速优先，表显只作兜底。
         let speed: Double?
-        if dashFresh, let ds = dash?.dashSpeedKmh, ds > 0 {
+        if motorFresh, let rs = motor?.speedRealKmh {
+            speed = rs
+        } else if dashFresh, let ds = dash?.dashSpeedKmh, !(dash?.speedHold ?? false) {
             speed = ds
-        } else if motorFresh, let rs = motor?.speedRealKmh {
-            speed = rs > 0 ? rs : (motor?.cruiseTargetSpeedKmh ?? rs)
+        } else if motorFresh, (motor?.isCruise ?? false), let cs = motor?.cruiseTargetSpeedKmh {
+            speed = cs
         } else {
             speed = motor?.speedRealKmh ?? dash?.dashSpeedKmh
         }
@@ -1478,6 +1490,7 @@ public final class ZeehoCfDecoder {
         let dashSpeed: Double? = speedHold ? currentState.dash?.dashSpeedKmh : min(255.0, Double(rawDashSpeed) / 10.0)
 
         let tripRaw = Int((UInt32(p[8]) << 6) | (UInt32(p[9]) >> 2))
+        let rawByte20: UInt8 = p.count > 20 ? p[20] : 0
         let fault = p[6] & 0x03
         let light = p[10]
         let hornActive = (light & 0x20) != 0
@@ -1514,6 +1527,7 @@ public final class ZeehoCfDecoder {
             dtcDash: dtcDash,
             matrixVersion: currentState.dashFeedback?.matrixVersion ?? currentState.dash?.matrixVersion,
             powerState: currentState.dashFeedback?.powerState ?? currentState.dash?.powerState,
+            rawByte20: rawByte20,
             timestamp: now
         )
         currentState.lastDashAt = now

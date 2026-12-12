@@ -87,12 +87,10 @@ final class CarPlayPreviewView: UIView {
                                                        sampleTiming: &timing,
                                                        sampleBufferOut: &sample) == noErr,
               let sample else { return }
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) {
-            let list = attachments as NSArray
-            if let first = list.firstObject as? NSMutableDictionary {
-                first[kCMSampleAttachmentKey_DisplayImmediately as String] = true
-            }
-        }
+        CMSetAttachment(sample,
+                        key: kCMSampleAttachmentKey_DisplayImmediately as CFString,
+                        value: kCFBooleanTrue,
+                        attachmentMode: kCMAttachmentMode_ShouldPropagate)
         if displayLayer.status == .failed {
             displayLayer.flush()
         }

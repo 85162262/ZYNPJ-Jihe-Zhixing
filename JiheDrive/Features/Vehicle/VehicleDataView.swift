@@ -338,7 +338,7 @@ struct VehicleDataView: View {
                     Field(label: "ETCS", value: (state.motor?.etcsActive ?? false) ? "介入" : "待机"),
                     Field(label: "DAC", value: state.motor.map { $0.dacActive == 0 ? "关闭" : "开启(\($0.dacActive))" } ?? "--"),
                     Field(label: "EasyGo", value: (state.motor?.easyGo ?? false) ? "开启" : "关闭"),
-                    Field(label: "解限速", value: (state.motor?.speedLimitUnlocked ?? false) ? "已解" : "未解")
+                    Field(label: "解限速", value: (state.motor?.unlockSpdLim ?? false) ? "已解" : "未解")
                 ])
             }
             group("限速与版本") {

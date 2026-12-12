@@ -22,6 +22,14 @@
       "screenshots": [],
       "versions": [
         {
+          "version": "2.1.44",
+          "date": "2026-12-12T14:19:35Z",
+          "localizedDescription": "不是协议偏移错，是「车速该信谁」判错了。0x59[0:1] 控制器实速停车时确实是 0，但旧代码两处都不认 0： 1. rs > 0 ? rs : cruiseTarget —— 实速为 0 时回落到 0x59[28] 巡航目标，那格残留上次设定值（常是 10） 2. ds > 0 —— 0x81[4:5]=0xFFFF 表示「保持上一帧」，dashSpeedKmh 是历史值，被当成当前车速一直沿…",
+          "downloadURL": "https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/download/v2.1.44/ZYNPJ-Jihe-v2.1.44-unsigned.ipa",
+          "size": 16940746,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "2.1.43",
           "date": "2026-12-12T13:40:10Z",
           "localizedDescription": "2.1.42 结构对、皮肤不对：浅灰页面 + 白卡片、字号偏小。这版逐项对齐原版——纯白页面底 + #F2F2F7 浅灰字段块、分组标题 17pt 半粗主色、字段值 21pt 半粗、四摘要 21pt、分段控件改浅灰槽 + 白胶囊轻阴影。分组顺序照原版：实时车况 → 电池组 → 里程与状态 → 故障与原始。 - 补 [20]原值：协议层给 0x81 仪表帧加 rawByte20（p[20]） - 电…",

@@ -1,4 +1,4 @@
-# ZYNPJ 极核智行 · 2.1.42（首页「车辆数据」三页）
+# ZYNPJ 极核智行 · 2.1.43（车辆数据页照 ZEEWHO 版面重做）
 
 极核（ZEEHO）AE5i Pro 车主的自用 iOS 客户端。外壳沿用阿龙 `along-zhuan-yong` 的四 Tab，第二页整体替换为 ZYNPG 的同机 CarPlay 接收与极核仪表推流，保留 BMS 电池页，并把红果 Go 核心静态链接进主二进制。
 
@@ -24,11 +24,11 @@ https://raw.githubusercontent.com/85162262/ZYNPJ-Jihe-Zhixing/main/altstore-sour
 
 | 项目 | 内容 |
 |---|---|
-| 当前版本 | **2.1.42 (build 50) · 稳定** |
-| 安装包 | [Releases · v2.1.42](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.42) |
-| IPA | `ZYNPJ-Jihe-v2.1.42-unsigned.ipa`（另有 `.tipa` 同包） |
-| 大小 | 16,942,494 字节 |
-| SHA-256 | `A2559051C52A34798AACAE3411EF072F9A7D52A92A03684175A48DFF6A1C916A` |
+| 当前版本 | **2.1.43 (build 51) · 稳定** |
+| 安装包 | [Releases · v2.1.43](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.43) |
+| IPA | `ZYNPJ-Jihe-v2.1.43-unsigned.ipa`（另有 `.tipa` 同包） |
+| 大小 | 16,939,709 字节 |
+| SHA-256 | `63231580150BB3CE574BD7D15420051E3F60634DCE3BDE3151102BEC05A206F1` |
 | 验收基线 | [v2.1.30](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.30)（build 37，恢复链路定稿） |
 | 上一稳定版 | [v2.1.15](https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/tag/v2.1.15)（CarPlay 会话自动重建第一版） |
 | 系统 | iOS 16.0 起，仅 iPhone，arm64 |

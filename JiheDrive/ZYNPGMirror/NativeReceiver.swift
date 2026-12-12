@@ -460,6 +460,9 @@ final class NativeReceiver {
 
     /// 触摸回传：x/y 是显示像素坐标（1024×600 空间），down=false 表示抬手。
     func sendTouch(x: Int, y: Int, down: Bool) {
+        // 应用市场占仪表时，手机上的画面是市场自己的界面（靠把件 ↑↓/SET/BACK 导航），
+        // 这时候不能把点击灌进 CarPlay，否则会在后台误切 CarPlay 里的 App。
+        guard !AppScreenHost.shared.isActive else { return }
         queue.async { [weak self] in
             guard let self else { return }
             let width = self.lastConfiguration?.width ?? ZeehoOutput.width

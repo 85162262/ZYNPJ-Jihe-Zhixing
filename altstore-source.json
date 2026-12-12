@@ -1,0 +1,69 @@
+{
+  "name": "ZYNPJ 极核智行",
+  "subtitle": "极核 AE5i Pro · CarPlay 投屏与仪表推流",
+  "description": "ZYNPJ 极核智行是给极核 AE5i Pro 做的 CarPlay 接收端与仪表推流工具：\n\n· 手机当 CarPlay 车机，画面经 Wi-Fi 推到极核仪表（1024×600）\n· 手机端实时预览车机画面，点按画面等于触摸车机\n· 应用市场 / 红果短剧 / 小游戏 / 天气 / WorkBuddy 投到仪表\n· 把件（旋钮）映射、车况与 BMS 数据、融合仪表副屏\n\n未签名 IPA，需 TrollStore、AltStore Classic 或 SideStore 安装。",
+  "iconURL": "https://raw.githubusercontent.com/85162262/ZYNPJ-Jihe-Zhixing/main/source/icon.png",
+  "headerURL": "https://raw.githubusercontent.com/85162262/ZYNPJ-Jihe-Zhixing/main/source/header.png",
+  "website": "https://github.com/85162262/ZYNPJ-Jihe-Zhixing",
+  "tintColor": "#0A84FF",
+  "featuredApps": [
+    "local.zynpj.jihe"
+  ],
+  "apps": [
+    {
+      "name": "ZYNPJ 极核智行",
+      "bundleIdentifier": "local.zynpj.jihe",
+      "developerName": "ZYNPJ",
+      "subtitle": "CarPlay 投屏 · 仪表推流",
+      "localizedDescription": "把 iPhone 变成极核 AE5i Pro 的 CarPlay 车机：MFi 认证、CarPlay 会话、H.264 推流到仪表 1024×600 屏，手机端自带预览与触控回传。\n\n另有应用市场（红果短剧 / 小游戏 / 天气 / WorkBuddy 网页）、把件按键映射、极核车况与 BMS 电池数据、融合仪表副屏。",
+      "iconURL": "https://raw.githubusercontent.com/85162262/ZYNPJ-Jihe-Zhixing/main/source/icon.png",
+      "tintColor": "#0A84FF",
+      "category": "utilities",
+      "screenshots": [],
+      "versions": [
+        {
+          "version": "2.1.40",
+          "date": "2026-12-12T11:48:14Z",
+          "localizedDescription": "原因：应用市场的 1024×600 画面是 App 自己画的，不是 CarPlay 的画面。手机预览上的点按原先一律走 sendTouch → CarPlay HID 通道，而进市场时这条通道是暂停的（sendTouch 里还有一道 AppScreenHost.isActive 的护栏把点击直接丢掉），所以点哪都没反应。 2.1.40 起按界面几何命中： - 应用市场：点哪一行就选中并打开（Car…",
+          "downloadURL": "https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/download/v2.1.40/ZYNPJ-Jihe-v2.1.40-unsigned.ipa",
+          "size": 16840998,
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "2.1.39",
+          "date": "2026-12-12T10:01:31Z",
+          "localizedDescription": "基线 = 2.1.38（build 46）。这版只动首页排版，CarPlay 会话、触控、应用市场的逻辑一行没改。 截图里那块黑底 GMAN 动画横幅（HeroVideoBannerView，固定 164pt 高）删除： - 不再加进视图层级，resume() / pause() 调用一并移除，少一个一直跑的视频播放器； - 省下来的位置直接交给 2.1.38 的「CarPlay 画面」卡片：现在…",
+          "downloadURL": "https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/download/v2.1.39/ZYNPJ-Jihe-v2-unsigned.ipa",
+          "size": 16835349,
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "2.1.38",
+          "date": "2026-12-12T09:27:55Z",
+          "localizedDescription": "基线 = 2.1.37（build 45）。本版加三件事：CarPlay 画面在手机上显示、这块画面能直接点、画面上带「进应用市场」按钮。 之前是「无本机渲染」：CarPlay 的 H.264 由 ZeehoOutput 的主屏解码槽（mainSlot，type 110）解成 CVPixelBuffer 后直接重编码推给极核仪表，手机上什么都不显示。这一版把同一份解码结果多接一路出来： - 首页新…",
+          "downloadURL": "https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/download/v2.1.38/ZYNPJ-Jihe-v2-unsigned.ipa",
+          "size": 16836490,
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "2.1.37",
+          "date": "2026-12-08T09:46:22Z",
+          "localizedDescription": "基线 = 2.1.36。本版只修两件事：导出日志闪退、融合地图加载不出来（含「改用高德」）。 17:23:49 那份 JiheDrive-2026-12-08-172349.ips 不是代码崩溃，是 watchdog 杀进程： termination: 0x8BADF00D  scene-update watchdog transgression exhausted real (wall cloc…",
+          "downloadURL": "https://github.com/85162262/ZYNPJ-Jihe-Zhixing/releases/download/v2.1.37/ZYNPJ-Jihe-v2-unsigned.ipa",
+          "size": 16811426,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCameraUsageDescription": "扫描 Wi-Fi 二维码、红果登录二维码",
+          "NSLocationWhenInUseUsageDescription": "显示位置与天气",
+          "NSBluetoothAlwaysUsageDescription": "连接 OBD / BMS 蓝牙模块",
+          "NSLocalNetworkUsageDescription": "连接极核仪表与局域网设备"
+        }
+      }
+    }
+  ],
+  "news": []
+}

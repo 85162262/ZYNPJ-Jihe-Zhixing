@@ -8,6 +8,18 @@
 >
 > **2.1.30 是这条 CarPlay 恢复链路的验收基线。** 2.1.33 – 2.1.35 不改恢复时序本身：只加诊断、把外观命令延后到首帧、缩短接旧账等待、放出 60 FPS 实验档。60 FPS 档不是推荐值（原因见下面「已知问题」）。
 
+## 订阅软件源（推荐，自动推送更新）
+
+在 **AltStore Classic、SideStore 或 TrollApps** 的「源 / Sources」里添加下面的地址，之后就能在 App 里一键安装、并直接收到新版本：
+
+```
+https://raw.githubusercontent.com/85162262/ZYNPJ-Jihe-Zhixing/main/altstore-source.json
+```
+
+- 源里只保留 **2.1.37 起**的正式版。2.1.35 / 2.1.36 的 Widget 扩展 `Info.plist` 缺 `CFBundleExecutable` 与 `CFBundlePackageType`，TrollStore 的 `ldid -s` 递归签名会在 `.appex` 上直接失败并报 **175（Failed to sign the app）**，这两个包已从源里剔除。
+- 源的图标、横幅在 `source/`，内容由 `scripts/build_altstore_source.py` 从 GitHub Release 自动生成；发版后 `.github/workflows/update-altstore-source.yml` 会自动提交更新，不需要手工改版本。
+- 如果你只想拿安装包，直接看下面的 Release 列表即可，两种方式装出来是同一个 IPA。
+
 ## 版本与下载
 
 | 项目 | 内容 |

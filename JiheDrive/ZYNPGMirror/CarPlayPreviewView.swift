@@ -232,7 +232,9 @@ final class CarPlayPreviewPump {
         }
         if stalled { stalled = false; onStallChanged?(false) }
         let pointer = CVPixelBufferGetBaseAddress(frame)
-        if let pointer, pointer == lastPointer { return }
+        // 应用市场页是同一块池化 buffer 反复重画，地址不变但内容会变；
+        // 这里不能按地址去重，否则点了列表画面不刷新。
+        if !AppScreenHost.shared.isActive, let pointer, pointer == lastPointer { return }
         lastPointer = pointer
         view.enqueue(frame)
     }

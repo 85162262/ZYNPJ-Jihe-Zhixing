@@ -272,6 +272,176 @@ final class AppScreenHost {
         return DispatchQueue.main.sync { handle(control) }
     }
 
+    // MARK: - 手机预览点按（2.1.40）
+
+    /// 手机预览上的点按，坐标是 1024×600 的画面像素。
+    /// 市场 / 红果 / 详情按界面几何命中，其余页面点一下等价于 SET。
+    /// 网页投屏（WorkBuddy）的焦点在 WKWebView 里，这里不接管。
+    func handleTouchOnMain(x: Int, y: Int) -> Bool {
+        if Thread.isMainThread { return handleTouch(x: x, y: y) }
+        return DispatchQueue.main.sync { handleTouch(x: x, y: y) }
+    }
+
+    private func handleTouch(x: Int, y: Int) -> Bool {
+        guard isActive else { return false }
+        let point = CGPoint(x: CGFloat(x), y: CGFloat(y))
+
+        if state.keyGuideVisible {
+            state.keyGuideVisible = false
+            render()
+            return true
+        }
+        // 扫码浮层：点一下沿用 SET 的语义刷新二维码，避免误关。
+        if state.qrImage != nil {
+            refreshQRLogin()
+            return true
+        }
+
+        switch state.page {
+        case .market: return touchMarket(point)
+        case .hongguo: return touchHongguo(point)
+        case .detail: return touchDetail(point)
+        case .player, .games, .weather:
+            return handle(.select)
+        case .workbuddy:
+            return false
+        }
+    }
+
+    /// 市场页：点哪一行就选中并打开；列表下方的空白当 BACK，回仪表。
+    private func touchMarket(_ point: CGPoint) -> Bool {
+        let entries = AppMarketCatalog.entries
+        guard !entries.isEmpty else { return true }
+        let originX: CGFloat = 40
+        let originY: CGFloat = 112
+        let rowHeight: CGFloat = 92
+        let gap: CGFloat = 12
+        let visibleRows = 4
+        let width = CGFloat(AppScreenRenderer.width) - originX * 2
+        let maxFirst = max(0, entries.count - visibleRows)
+        let first = min(maxFirst, max(0, state.focus - (visibleRows - 1)))
+        for row in 0..<visibleRows {
+            let rect = CGRect(x: originX, y: originY + CGFloat(row) * (rowHeight + gap),
+                              width: width, height: rowHeight)
+            guard rect.contains(point) else { continue }
+            let index = first + row
+            guard entries.indices.contains(index) else { return true }
+            state.focus = index
+            activateEntry(entries[index])
+            if isActive { render() }
+            return true
+        }
+        if point.y > originY + CGFloat(visibleRows) * (rowHeight + gap) {
+            deactivate()
+        }
+        return true
+    }
+
+    /// 红果页：侧栏点频道 / 账号，内容区点海报（网格或榜单）直接打开。
+    private func touchHongguo(_ point: CGPoint) -> Bool {
+        if point.y >= 540 {
+            backToMarket()
+            return true
+        }
+        if point.x < 200 {
+            return touchSidebar(point)
+        }
+        state.zone = .content
+        if state.tab == .rank {
+            guard let index = rankIndex(at: point) else { return true }
+            state.focus = index
+        } else {
+            guard let index = gridIndex(at: point) else { return true }
+            state.focus = index
+        }
+        activateContentItem()
+        if isActive { render() }
+        return true
+    }
+
+    private func touchSidebar(_ point: CGPoint) -> Bool {
+        // 底部账号 / 登录：点一下开始扫码。
+        if point.y >= 526, point.y <= 580 {
+            state.zone = .sidebar
+            state.sidebarFocus = HongguoSidebar.accountIndex
+            startQRLogin()
+            render()
+            return true
+        }
+        for index in HongguoSidebar.items.indices {
+            let rect = CGRect(x: 15, y: 78 + CGFloat(index) * 57, width: 170, height: 52)
+            if rect.contains(point) {
+                state.zone = .sidebar
+                state.sidebarFocus = index
+                syncTabWithSidebar()
+                render()
+                return true
+            }
+        }
+        return true
+    }
+
+    /// 5 列 × 2 行海报网格的命中（与 `AppScreenRenderer.drawGrid` 同一套尺寸）。
+    private func gridIndex(at point: CGPoint) -> Int? {
+        let columns = 5
+        let cardWidth: CGFloat = 128
+        let gap: CGFloat = 20
+        let startX: CGFloat = 252
+        let startY: CGFloat = 92
+        let pitchY: CGFloat = 228
+        guard point.x >= startX, point.y >= startY else { return nil }
+        let column = Int((point.x - startX) / (cardWidth + gap))
+        guard column >= 0, column < columns else { return nil }
+        let cardMinX = startX + CGFloat(column) * (cardWidth + gap)
+        guard point.x <= cardMinX + cardWidth else { return nil }
+        let rowOffset = Int((point.y - startY) / pitchY)
+        guard rowOffset >= 0, rowOffset < 2 else { return nil }
+        let focusRow = state.focus / columns
+        let firstRow = max(0, focusRow - 1)
+        let index = (firstRow + rowOffset) * columns + column
+        guard index < state.contentCount else { return nil }
+        return index
+    }
+
+    /// 排行榜长卡列表的命中（4 行可见，行高 110，起点 y=88）。
+    private func rankIndex(at point: CGPoint) -> Int? {
+        let startX: CGFloat = 224
+        let startY: CGFloat = 88
+        let rowHeight: CGFloat = 110
+        let visible = 4
+        let count = state.items.count
+        guard count > 0, point.x >= startX, point.x <= 1000, point.y >= startY else { return nil }
+        let row = Int((point.y - startY) / rowHeight)
+        guard row >= 0, row < visible else { return nil }
+        let focus = min(state.focus, count - 1)
+        let first = max(0, min(focus - (visible - 1), max(0, count - visible)))
+        let index = first + row
+        guard index < count else { return nil }
+        return index
+    }
+
+    /// 详情页：右侧操作菜单点哪一行就执行哪一行；底部提示区当 BACK。
+    private func touchDetail(_ point: CGPoint) -> Bool {
+        let rows = state.detailRows
+        let menuX: CGFloat = 752
+        let menuWidth: CGFloat = 232
+        let menuY: CGFloat = 112
+        let rowHeight: CGFloat = 54
+        let pitch: CGFloat = 64
+        if point.x >= menuX, point.x <= menuX + menuWidth, point.y >= menuY {
+            let index = Int((point.y - menuY) / pitch)
+            if index >= 0, index < rows.count,
+               point.y - (menuY + CGFloat(index) * pitch) <= rowHeight {
+                state.detailRow = rows[index].rawValue
+                return handle(.select)
+            }
+        }
+        if point.y >= 540 {
+            return handle(.back)
+        }
+        return true
+    }
+
     // MARK: - 按键
 
     private func handle(_ control: CarPlayControl) -> Bool {

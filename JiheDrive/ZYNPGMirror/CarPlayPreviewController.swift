@@ -46,7 +46,13 @@ final class CarPlayPreviewController: UIViewController {
     private func setupPreview() {
         preview.translatesAutoresizingMaskIntoConstraints = false
         preview.onTouch = { [weak self] x, y, down in
-            self?.receiver.sendTouch(x: x, y: y, down: down)
+            guard let self else { return }
+            // 2.1.40：应用市场画面由 App 自己绘制，点按按界面几何命中。
+            if AppScreenHost.shared.isActive {
+                if down { _ = AppScreenHost.shared.handleTouchOnMain(x: x, y: y) }
+                return
+            }
+            self.receiver.sendTouch(x: x, y: y, down: down)
         }
         view.addSubview(preview)
         NSLayoutConstraint.activate([

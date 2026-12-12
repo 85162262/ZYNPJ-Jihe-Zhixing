@@ -110,6 +110,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     // Remote control pad (visible only while CarPlay video is streaming)
     private let controlCard = UIView()
     private var ultraToggleButton: UIButton?
+    private var controlWidthConstraint: NSLayoutConstraint?
 
     // 2.1.38：手机上的 CarPlay 画面（可见时直接点按等于摸车机屏）
     private let previewCard = UIView()
@@ -380,6 +381,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         configurePreviewCard()
         previewCard.isHidden = true
 
+        // 2.1.40：驾驶控制键从页面底部搬到投屏画面正下方，
+        // 手指不用再往下够，也不会被底部 tab bar 压住。
+        configureControlCard()
+        controlCard.isHidden = true
+
         statusLabel.font = .systemFont(ofSize: 24, weight: .bold)
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 1
@@ -411,14 +417,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroVersionLabel.text = Self.shortVersionText()
         heroVersionLabel.accessibilityLabel = "应用版本 \(Self.shortVersionText())"
 
-        let heroStack = UIStackView(arrangedSubviews: [previewCard, statusLabel, modeBadgeContainer, heroVersionLabel])
+        let heroStack = UIStackView(arrangedSubviews: [previewCard, controlCard, statusLabel, modeBadgeContainer, heroVersionLabel])
         heroStack.axis = .vertical
         heroStack.alignment = .center
         heroStack.spacing = 8
-        heroStack.setCustomSpacing(14, after: previewCard)
+        heroStack.setCustomSpacing(10, after: previewCard)
+        heroStack.setCustomSpacing(16, after: controlCard)
         heroStack.setCustomSpacing(6, after: modeBadgeContainer)
         // 卡片隐藏时这条约束也要停用，否则和 UIStackView 给隐藏子视图的零宽约束打架。
         previewWidthConstraint = previewCard.widthAnchor.constraint(equalTo: heroStack.widthAnchor)
+        // 控制卡同理：只在显示时占满整行宽度，隐藏时让 stack 把它收成 0。
+        let controlWidth = controlCard.widthAnchor.constraint(equalTo: heroStack.widthAnchor)
+        controlWidth.isActive = false
+        controlWidthConstraint = controlWidth
 
         // 2. Live 4-step connection stepper card
         configureStepsCard()
@@ -426,9 +437,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // 3. 3-column live status tiles (Wi-Fi / Zeeho / OBD)
         configureStatusTiles()
 
-        // 4. CarPlay & Ultra remote control card (shown only when streaming)
-        configureControlCard()
-        controlCard.isHidden = true
+        // 4. CarPlay & Ultra remote control card —— 2.1.40 起已并进 heroStack，
+        // 紧贴投屏画面下方，这里不再重复加入 mainStack。
 
         // 5. Primary & secondary thumb actions
         startButton.heightAnchor.constraint(equalToConstant: 52).isActive = true
@@ -520,7 +530,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         versionFooterLabel.setContentHuggingPriority(.required, for: .vertical)
         versionFooterLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
-        let mainStack = UIStackView(arrangedSubviews: [heroStack, stepsCard, statusTilesStack, controlCard, actionStack])
+        let mainStack = UIStackView(arrangedSubviews: [heroStack, stepsCard, statusTilesStack, actionStack])
         mainStack.axis = .vertical
         mainStack.spacing = 16
         mainStack.setCustomSpacing(20, after: heroStack)
@@ -743,14 +753,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
         let grid = UIStackView(arrangedSubviews: [topRow, bottomRow])
         grid.axis = .vertical
-        grid.spacing = 10
+        grid.spacing = 8
         grid.translatesAutoresizingMaskIntoConstraints = false
         controlCard.addSubview(grid)
         NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: controlCard.topAnchor, constant: 14),
-            grid.bottomAnchor.constraint(equalTo: controlCard.bottomAnchor, constant: -14),
-            grid.leadingAnchor.constraint(equalTo: controlCard.leadingAnchor, constant: 14),
-            grid.trailingAnchor.constraint(equalTo: controlCard.trailingAnchor, constant: -14)
+            grid.topAnchor.constraint(equalTo: controlCard.topAnchor, constant: 12),
+            grid.bottomAnchor.constraint(equalTo: controlCard.bottomAnchor, constant: -12),
+            grid.leadingAnchor.constraint(equalTo: controlCard.leadingAnchor, constant: 12),
+            grid.trailingAnchor.constraint(equalTo: controlCard.trailingAnchor, constant: -12)
         ])
     }
 
@@ -798,7 +808,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         carPlayPreview.clipsToBounds = true
         carPlayPreview.placeholderText = "等待 CarPlay 画面…"
         carPlayPreview.onTouch = { [weak self] x, y, down in
-            self?.receiver.sendTouch(x: x, y: y, down: down)
+            guard let self else { return }
+            // 2.1.40：应用市场占着仪表时，画面是 App 自己画的 1024×600，
+            // 点按要按界面几何命中，而不是回传 CarPlay HID（那条通道此刻是停的）。
+            if AppScreenHost.shared.isActive {
+                if down { _ = AppScreenHost.shared.handleTouchOnMain(x: x, y: y) }
+                return
+            }
+            self.receiver.sendTouch(x: x, y: y, down: down)
         }
 
         var marketConfig = UIButton.Configuration.filled()
@@ -1121,6 +1138,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroBanner.setAccent(tint, pulsing: pulsing)
     }
 
+    /// 控制卡显示时占满整行；隐藏时同步停用宽度约束，避免和 UIStackView 的零宽约束冲突。
+    private func setControlCardHidden(_ hidden: Bool) {
+        controlCard.isHidden = hidden
+        controlWidthConstraint?.isActive = !hidden
+    }
+
     private func applyUIState(animated: Bool) {
         let updates = {
             if let failIdx = self.failedAtStepIndex, !self.running, !self.waitingForNetwork {
@@ -1136,7 +1159,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.startButton.configuration = config
                 self.startButton.isEnabled = self.identity != nil || LANSimulator.isActive
                 self.quickActions.isHidden = false
-                self.controlCard.isHidden = true
+                self.setControlCardHidden(true)
             } else if self.waitingForNetwork {
                 self.setStatus("等待热点", badge: "正在接入极核 Wi-Fi", tint: .systemOrange, symbol: "wifi", pulsing: true)
                 var config = UIButton.Configuration.filled()
@@ -1147,7 +1170,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 config.baseBackgroundColor = .systemOrange
                 self.startButton.configuration = config
                 self.quickActions.isHidden = true
-                self.controlCard.isHidden = true
+                self.setControlCardHidden(true)
             } else if self.running && (self.receivedVideo || self.zeehoPhase == .streaming) {
                 if self.wifiDisconnectedSince != nil {
                     let badge = self.disconnectRemainingSeconds.map { "\($0) 秒后自动关闭 CarPlay" } ?? "等待重连（已关闭自动停止）"
@@ -1172,7 +1195,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 config.baseBackgroundColor = .systemRed
                 self.startButton.configuration = config
                 self.quickActions.isHidden = true
-                self.controlCard.isHidden = false
+                self.setControlCardHidden(false)
             } else if self.running {
                 if self.wifiDisconnectedSince != nil {
                     let badge = self.disconnectRemainingSeconds.map { "\($0) 秒后自动关闭 CarPlay" } ?? "等待重连（已关闭自动停止）"
@@ -1200,7 +1223,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 config.baseBackgroundColor = .systemOrange
                 self.startButton.configuration = config
                 self.quickActions.isHidden = true
-                self.controlCard.isHidden = true
+                self.setControlCardHidden(true)
             } else {
                 if self.identity == nil && !LANSimulator.isActive {
                     self.setStatus("缺少证书", badge: "请在设置中导入 MFi 证书", tint: .systemRed, symbol: "exclamationmark.triangle.fill", pulsing: false)
@@ -1218,7 +1241,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.startButton.configuration = config
                 self.startButton.isEnabled = self.identity != nil || LANSimulator.isActive
                 self.quickActions.isHidden = false
-                self.controlCard.isHidden = true
+                self.setControlCardHidden(true)
             }
             self.refreshConnectionSteps()
             self.refreshPreviewCard()
@@ -3143,7 +3166,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             self?.receiver.press(control)
         })
-        button.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 46).isActive = true
         button.accessibilityLabel = control.title
         return button
     }

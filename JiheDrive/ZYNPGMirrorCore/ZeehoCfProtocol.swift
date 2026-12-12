@@ -482,6 +482,8 @@ public struct ZeehoDashState: Equatable, Sendable {
     public var dtcDash: UInt8
     public var matrixVersion: UInt8?
     public var powerState: UInt8?
+    /// `0x81[20]` 原始字节，车辆数据页的「[20]原值」。
+    public var rawByte20: UInt8
     public var timestamp: TimeInterval
 
     public init(
@@ -505,6 +507,7 @@ public struct ZeehoDashState: Equatable, Sendable {
         dtcDash: UInt8 = 0,
         matrixVersion: UInt8? = nil,
         powerState: UInt8? = nil,
+        rawByte20: UInt8 = 0,
         timestamp: TimeInterval
     ) {
         self.totalDistanceKm = totalDistanceKm
@@ -527,6 +530,7 @@ public struct ZeehoDashState: Equatable, Sendable {
         self.dtcDash = dtcDash
         self.matrixVersion = matrixVersion
         self.powerState = powerState
+        self.rawByte20 = rawByte20
         self.timestamp = timestamp
     }
 }
@@ -1478,6 +1482,7 @@ public final class ZeehoCfDecoder {
         let dashSpeed: Double? = speedHold ? currentState.dash?.dashSpeedKmh : min(255.0, Double(rawDashSpeed) / 10.0)
 
         let tripRaw = Int((UInt32(p[8]) << 6) | (UInt32(p[9]) >> 2))
+        let rawByte20: UInt8 = p.count > 20 ? p[20] : 0
         let fault = p[6] & 0x03
         let light = p[10]
         let hornActive = (light & 0x20) != 0
@@ -1514,6 +1519,7 @@ public final class ZeehoCfDecoder {
             dtcDash: dtcDash,
             matrixVersion: currentState.dashFeedback?.matrixVersion ?? currentState.dash?.matrixVersion,
             powerState: currentState.dashFeedback?.powerState ?? currentState.dash?.powerState,
+            rawByte20: rawByte20,
             timestamp: now
         )
         currentState.lastDashAt = now

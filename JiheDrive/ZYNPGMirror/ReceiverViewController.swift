@@ -111,6 +111,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let controlCard = UIView()
     private var ultraToggleButton: UIButton?
 
+    // 2.1.38：手机上的 CarPlay 画面（可见时直接点按等于摸车机屏）
+    private let previewCard = UIView()
+    private let carPlayPreview = CarPlayPreviewView()
+    private let previewMarketButton = UIButton(type: .system)
+    private let previewFullscreenButton = UIButton(type: .system)
+    private let previewHintLabel = UILabel()
+    private var previewPump: CarPlayPreviewPump?
+    private var previewVisible = false
+    private var previewCoveredByFullScreen = false
+
     // Bottom thumb-friendly action buttons
     private let startButton = UIButton(type: .system)
     private let scanWiFiButton = UIButton(type: .system)
@@ -133,6 +143,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let btAutoStartSwitch = UISwitch()
     private let showAllAutoWakeBleSwitch = UISwitch()
     private let altScreenSwitch = UISwitch()
+    /// 2.1.38：手机画面点了要不要回传给车机（决定 CarPlay 主输入是触摸还是旋钮）。
+    private let previewTouchSwitch = UISwitch()
     private let showAllBleSwitch = UISwitch()
     // 局域网投屏模拟器（调试用，默认关闭）
     private let lanSimulatorSwitch = UISwitch()
@@ -235,6 +247,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        refreshPreviewCard()
         guard hasAppeared else {
             hasAppeared = true
             attemptLaunchAutoStartIfOnBikeNetwork()
@@ -266,6 +279,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         heroBanner.pause()
+        // 全屏预览盖住本页时由它自己管画面，不要停。
+        guard !previewCoveredByFullScreen else { return }
+        previewPump?.stop()
+        previewVisible = false
+        carPlayPreview.releaseTouch()
+        if previewActiveDesired {
+            previewActiveDesired = false
+            receiver.setPreviewActive(false)
+        }
     }
 
     override func viewDidLoad() {
@@ -406,6 +428,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         configureControlCard()
         controlCard.isHidden = true
 
+        // 4b. 2.1.38 手机端 CarPlay 画面 + 触控 + 应用市场入口
+        configurePreviewCard()
+        previewCard.isHidden = true
+
         // 5. Primary & secondary thumb actions
         startButton.heightAnchor.constraint(equalToConstant: 52).isActive = true
         startButton.addTarget(self, action: #selector(toggleReceiver), for: .touchUpInside)
@@ -496,7 +522,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         versionFooterLabel.setContentHuggingPriority(.required, for: .vertical)
         versionFooterLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
-        let mainStack = UIStackView(arrangedSubviews: [heroStack, stepsCard, statusTilesStack, controlCard, actionStack])
+        let mainStack = UIStackView(arrangedSubviews: [heroStack, stepsCard, statusTilesStack, previewCard, controlCard, actionStack])
         mainStack.axis = .vertical
         mainStack.spacing = 16
         mainStack.setCustomSpacing(20, after: heroStack)
@@ -730,8 +756,180 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ])
     }
 
-    private func wireCallbacks() {
-        receiver.setTelemetryProvider { [obdManager = self.obdManager] in
+    // MARK: - 2.1.38 手机上的 CarPlay 画面
+
+    private func configurePreviewCard() {
+        previewCard.backgroundColor = UIColor.secondarySystemGroupedBackground
+        previewCard.layer.cornerRadius = 20
+        previewCard.layer.cornerCurve = .continuous
+        previewCard.layer.borderWidth = 1.0 / UIScreen.main.scale
+        previewCard.layer.borderColor = UIColor.separator.cgColor
+
+        let titleLabel = UILabel()
+        titleLabel.text = "CarPlay 画面"
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = .secondaryLabel
+
+        previewHintLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        previewHintLabel.textColor = .tertiaryLabel
+        previewHintLabel.textAlignment = .right
+        previewHintLabel.numberOfLines = 1
+        previewHintLabel.adjustsFontSizeToFitWidth = true
+        previewHintLabel.minimumScaleFactor = 0.8
+        previewHintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        var fullConfig = UIButton.Configuration.tinted()
+        fullConfig.image = UIImage(systemName: "arrow.up.left.and.arrow.down.right",
+                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold))
+        fullConfig.baseBackgroundColor = .label
+        fullConfig.baseForegroundColor = .label
+        fullConfig.cornerStyle = .capsule
+        fullConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
+        previewFullscreenButton.configuration = fullConfig
+        previewFullscreenButton.addTarget(self, action: #selector(previewFullScreen), for: .touchUpInside)
+        previewFullscreenButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        let header = UIStackView(arrangedSubviews: [titleLabel, previewHintLabel, previewFullscreenButton])
+        header.axis = .horizontal
+        header.alignment = .center
+        header.spacing = 8
+
+        carPlayPreview.translatesAutoresizingMaskIntoConstraints = false
+        carPlayPreview.layer.cornerRadius = 14
+        carPlayPreview.layer.cornerCurve = .continuous
+        carPlayPreview.clipsToBounds = true
+        carPlayPreview.placeholderText = "等待 CarPlay 画面…"
+        carPlayPreview.onTouch = { [weak self] x, y, down in
+            self?.receiver.sendTouch(x: x, y: y, down: down)
+        }
+
+        var marketConfig = UIButton.Configuration.filled()
+        marketConfig.title = "进应用市场"
+        marketConfig.image = UIImage(systemName: "square.grid.2x2.fill",
+                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        marketConfig.imagePadding = 6
+        marketConfig.cornerStyle = .capsule
+        marketConfig.baseBackgroundColor = .systemRed
+        marketConfig.baseForegroundColor = .white
+        marketConfig.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
+        previewMarketButton.configuration = marketConfig
+        previewMarketButton.addTarget(self, action: #selector(previewToggleMarket), for: .touchUpInside)
+
+        let tapHint = UILabel()
+        tapHint.text = "点按画面 = 触摸车机"
+        tapHint.font = .systemFont(ofSize: 11, weight: .medium)
+        tapHint.textColor = .tertiaryLabel
+
+        let bottomRow = UIStackView(arrangedSubviews: [previewMarketButton, tapHint])
+        bottomRow.axis = .horizontal
+        bottomRow.alignment = .center
+        bottomRow.spacing = 10
+
+        let content = UIStackView(arrangedSubviews: [header, carPlayPreview, bottomRow])
+        content.axis = .vertical
+        content.spacing = 10
+        content.translatesAutoresizingMaskIntoConstraints = false
+        previewCard.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 12),
+            content.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -12),
+            content.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -12),
+            carPlayPreview.heightAnchor.constraint(equalTo: carPlayPreview.widthAnchor, multiplier: 600.0 / 1024.0),
+            previewMarketButton.heightAnchor.constraint(equalToConstant: 34)
+        ])
+    }
+
+    /// 画面可见 / 可交互的条件：正在投屏（或应用市场占着仪表），并且 App 在前台。
+    private func refreshPreviewCard() {
+        let host = AppScreenHost.shared
+        let streaming = running && (receivedVideo || zeehoPhase == .streaming)
+        let shouldShow = streaming || (running && host.isActive)
+        if previewCard.isHidden == shouldShow {
+            previewCard.isHidden = !shouldShow
+        }
+        let market = host.isActive
+        let wantTitle = market ? "退出市场" : "进应用市场"
+        if previewMarketButton.configuration?.title != wantTitle {
+            previewMarketButton.configuration?.title = wantTitle
+            previewMarketButton.configuration?.baseBackgroundColor = market ? .systemGray : .systemRed
+        }
+        let wantHint: String
+        if market {
+            wantHint = "应用市场 · 仪表画面"
+        } else if selectedPreviewTouch {
+            wantHint = "触控开启"
+        } else {
+            wantHint = "仅预览"
+        }
+        if previewHintLabel.text != wantHint { previewHintLabel.text = wantHint }
+
+        let appActive = UIApplication.shared.applicationState == .active
+        let pumpWanted = shouldShow && appActive && !previewCoveredByFullScreen
+        if pumpWanted != previewVisible {
+            previewVisible = pumpWanted
+            if pumpWanted {
+                if previewPump == nil {
+                    let pump = CarPlayPreviewPump(view: carPlayPreview, receiver: receiver, fps: 30)
+                    pump.onStallChanged = { [weak self] stalled in
+                        self?.carPlayPreview.placeholderText = stalled ? "等待 CarPlay 画面…" : nil
+                    }
+                    previewPump = pump
+                }
+                previewPump?.start()
+            } else {
+                previewPump?.stop()
+                carPlayPreview.releaseTouch()
+                carPlayPreview.reset()
+                carPlayPreview.placeholderText = "预览已暂停"
+            }
+        }
+        // 全屏页自己管激活状态，这里不要抢。
+        if !previewCoveredByFullScreen {
+            let wantActive = shouldShow && appActive
+            if wantActive != previewActiveDesired {
+                previewActiveDesired = wantActive
+                receiver.setPreviewActive(wantActive)
+            }
+        }
+    }
+
+    private var previewActiveDesired = false
+
+    private var selectedPreviewTouch: Bool {
+        UserDefaults.standard.object(forKey: "carPlayPreviewTouch") as? Bool ?? true
+    }
+
+    @objc private func previewToggleMarket() {
+        let host = AppScreenHost.shared
+        if host.isActive {
+            host.deactivate()
+            log("手机预览：已退出应用市场，回到 CarPlay 画面")
+        } else {
+            host.activate()
+            log("手机预览：应用市场已投到仪表（手机上也同步显示市场画面）")
+        }
+        carPlayPreview.reset()
+        DispatchQueue.main.async { [weak self] in self?.refreshPreviewCard() }
+    }
+
+    @objc private func previewFullScreen() {
+        carPlayPreview.releaseTouch()
+        previewCoveredByFullScreen = true
+        refreshPreviewCard()
+        let controller = CarPlayPreviewController(receiver: receiver)
+        controller.onToggleMarket = { [weak self] in self?.previewToggleMarket() }
+        controller.onClose = { [weak self] in
+            guard let self else { return }
+            self.previewCoveredByFullScreen = false
+            // 全屏页退出时把预览态关了，这里强制重发一次，让卡片恢复取帧。
+            self.previewActiveDesired = false
+            self.refreshPreviewCard()
+        }
+        present(controller, animated: true)
+    }
+
+    private func wireCallbacks() {        receiver.setTelemetryProvider { [obdManager = self.obdManager] in
             obdManager.currentConnectionSummary()
         }
         receiver.setAudioRouteManager(audioRouteManager)
@@ -743,6 +941,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         AppScreenHost.shared.onLog = { [weak self] in self?.log($0) }
         AppScreenHost.shared.onActiveChange = { [weak self] active in
             self?.log(active ? "应用市场：已接管仪表画面" : "应用市场：已退出，回到仪表")
+            self?.refreshPreviewCard()
         }
         // 市场要占仪表时，如果 CarPlay 还在等 7000 控制连接，先暂停配件探针；
         // 极核媒体通道继续跑，市场能出画，也不会让 iOS 卡在“CarPlay 不可用”。
@@ -1023,6 +1222,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.controlCard.isHidden = true
             }
             self.refreshConnectionSteps()
+            self.refreshPreviewCard()
         }
 
         // UIStackView 的 arrangedSubviews（quickActions / controlCard）在动画块里
@@ -1261,6 +1461,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.zeehoKeyMap = keyMapConfig
         config.ultraDisplayMode = selectedUltraMode
         config.altScreenEnabled = altScreenSwitch.isOn
+        // 2.1.38：手机预览能不能操作车机；关掉就退回纯旋钮（焦点环常显）。
+        config.previewTouchEnabled = selectedPreviewTouch
         config.oemIconPNG = CarPlayInfo.defaultDashboardIconPNG()
         config.oemIconLabel = "极核仪表"
         let screen = view.window?.screen ?? UIScreen.main
@@ -2620,6 +2822,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             receiver.noteAppPhase(.active)
             AppScreenHost.shared.setAppBackground(false)
         }
+        refreshPreviewCard()
     }
 
     @objc private func foregrounded() {
@@ -2638,6 +2841,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func backgrounded() {
         heroBanner.pause()
         stopIdleNetworkPoller()
+        // 后台不再刷手机画面，省解码和显示开销；回前台自动恢复。
+        previewPump?.stop()
+        previewVisible = false
+        carPlayPreview.releaseTouch()
         receiver.noteAppPhase(.background)
         guard running else { return }
         if !keepAlive.isRunning {
@@ -2761,6 +2968,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if running {
             log("已\(altScreenSwitch.isOn ? "开启" : "关闭")苹果副屏地图流（将在下次启动投屏时生效）")
         }
+        reloadVisibleSettings()
+    }
+
+    @objc private func previewTouchSwitchChanged() {
+        UserDefaults.standard.set(previewTouchSwitch.isOn, forKey: "carPlayPreviewTouch")
+        refreshPreviewCard()
+        log(previewTouchSwitch.isOn
+            ? "手机触控已开启：CarPlay 主输入切到触摸屏（仪表焦点环不再常显，手旋钮仍可用），下次启动投屏生效"
+            : "手机触控已关闭：回到纯旋钮模式（3 / 0x02），下次启动投屏生效")
         reloadVisibleSettings()
     }
 
@@ -3084,6 +3300,9 @@ extension ReceiverViewController {
         ultraProbeReport.altScreenEnabled = altDefault
         altScreenSwitch.addTarget(self, action: #selector(altScreenSwitchChanged), for: .valueChanged)
 
+        previewTouchSwitch.isOn = selectedPreviewTouch
+        previewTouchSwitch.addTarget(self, action: #selector(previewTouchSwitchChanged), for: .valueChanged)
+
         showAllBleSwitch.isOn = false
         showAllBleSwitch.addTarget(self, action: #selector(showAllBleSwitchChanged), for: .valueChanged)
 
@@ -3194,6 +3413,7 @@ extension ReceiverViewController {
                         self.keyMapConfig.summaryText
                     }) { [unowned self] in self.handlebarKeyConfigPage() },
                     .control("苹果副屏地图 (altScreen 111)", icon: ("map.fill", .systemGreen), altScreenSwitch),
+                    .control("手机触控（点画面摸车机）", icon: ("hand.tap.fill", .systemBlue), previewTouchSwitch),
                     .page("副屏协议状态", icon: ("antenna.radiowaves.left.and.right.circle", .systemBlue), detail: { [unowned self] in
                         self.ultraProbeReport.summaryText
                     }) { [unowned self] in self.ultraProbePage() }

@@ -424,6 +424,15 @@ final class CarPlayMediaSession {
         _ = sendHID(uuid, release, label: "按键")
     }
 
+    /// 2.1.38：把手机预览上的一个点（显示像素坐标）作为触摸屏 HID 报告回传给 iPhone。
+    /// 触摸屏在 `GET /info` 里以 `CarPlayInfo.HID.touch` 声明，报告固定 5 字节。
+    @discardableResult
+    func sendTouch(x: Int, y: Int, down: Bool, width: Int, height: Int) -> Bool {
+        guard hasEventChannel else { return false }
+        let report = CarPlayInfo.touchReport(x: x, y: y, down: down, width: width, height: height)
+        return sendHID(CarPlayInfo.HID.touch, report, label: down ? "触摸按下" : "触摸抬起")
+    }
+
     func requestSiri() {
         guard sendCommand(["type": "requestSiri", "params": ["siriAction": 2]], label: "Siri") else {
             onLog?("Siri 未发送：事件通道尚未连接"); return

@@ -19,8 +19,13 @@ enum CarPlayInfo {
         static let knob = "2a2a2a2b"
         static let media = "2a2a2a2c"
         static let telephony = "2a2a2a2d"
+        /// 2.1.38：手机端预览用的绝对坐标触摸屏（Digitizer）。
+        static let touch = "2a2a2a2e"
     }
     private static let displayFeatureKnobs = 0x02
+    /// 0x18 = High Fidelity Touch，0x02 = Knobs。开手机触控时两个都声明，
+    /// 仪表侧手旋钮依旧可用，只是 CarPlay 主输入切到触摸（不再常显焦点环）。
+    private static let displayFeatureTouchAndKnobs = 0x1A
     static let defaultWidthPhysicalMM = 200
 
     static func features(audio: Bool) -> UInt64 { audio ? 0x615653aee2 : 0x615653aee2 & ~UInt64(0x10004540a00) }
@@ -38,11 +43,15 @@ enum CarPlayInfo {
         let heightPhysical = max(1, Int((Double(widthPhysical) * Double(config.height) / Double(config.width)).rounded()))
         // Pure rotary/knob primary input (3) keeps the CarPlay focus ring always visible
         // and adapts Maps / Apps to handlebar-only navigation.
+        // 2.1.38：开了手机端触控就把主输入改成触摸屏（1），features 加 High Fidelity Touch；
+        // 旋钮 HID 仍然声明着，把件照样能按。
+        let touchEnabled = config.previewTouchEnabled
         let mainInitialStream: [String: Any] = ["originXPixels": 0, "originYPixels": 0, "zIndex": 0, "uuid": displayID]
         let display: [String: Any] = ["uuid": displayID, "uid": displayID, "type": 110, "maxFPS": sanitizedFPS(config.maxFPS),
             "widthPixels": config.width, "heightPixels": config.height,
             "widthPhysical": widthPhysical, "heightPhysical": heightPhysical,
-            "features": displayFeatureKnobs, "primaryInputDevice": 3,
+            "features": touchEnabled ? displayFeatureTouchAndKnobs : displayFeatureKnobs,
+            "primaryInputDevice": touchEnabled ? 1 : 3,
             // 0 = automatic; the live day/night state follows with setNightMode.
             "uiAppearanceMode": 0, "uiAppearanceSetting": 0, "mapAppearanceMode": 0, "mapAppearanceSetting": 0,
             "initialVideoStreams": [mainInitialStream],
@@ -55,11 +64,15 @@ enum CarPlayInfo {
         var audioResource = resource; audioResource["resourceID"] = 2; resources.append(audioResource)
         let modes: [String: Any] = ["resources": resources, "appStates": [
             ["appStateID": 2, "state": false], ["appStateID": 1, "speechMode": -1], ["appStateID": 3, "state": false]]]
-        let hidDevices = [
+        var hidDevices = [
             hidDevice(HID.knob, name: "ZYNPG_JH 旋钮", descriptor: knobDescriptor),
             hidDevice(HID.media, name: "ZYNPG_JH 多媒体键", descriptor: mediaDescriptor),
             hidDevice(HID.telephony, name: "ZYNPG_JH 电话键", descriptor: telephonyDescriptor)
         ]
+        if touchEnabled {
+            hidDevices.append(hidDevice(HID.touch, name: "ZYNPG_JH 触屏",
+                                        descriptor: touchDescriptor(width: config.width, height: config.height)))
+        }
         var displays: [[String: Any]] = [display]
         var extendedFeatures = ["vocoderInfo", "enhancedRequestCarUI"]
         if config.altScreenEnabled {
@@ -233,6 +246,14 @@ enum CarPlayInfo {
     enum MediaKey: UInt8 { case play = 1, pause = 2, playPause = 3, next = 4, previous = 5 }
     /// Indices into the telephony descriptor's usage array.
     enum TelephonyKey: UInt8 { case hookSwitch = 1, flash = 2, drop = 3, mute = 4 }
+    /// 2.1.38 触摸报告：`[触摸位, X 低, X 高, Y 低, Y 高]`（X/Y 小端，逻辑坐标 0…宽-1 / 高-1）。
+    static func touchReport(x: Int, y: Int, down: Bool, width: Int = 1024, height: Int = 600) -> Data {
+        let cx = UInt16(max(0, min(max(0, width - 1), x)))
+        let cy = UInt16(max(0, min(max(0, height - 1), y)))
+        return Data([down ? 1 : 0,
+                     UInt8(cx & 0xff), UInt8(cx >> 8),
+                     UInt8(cy & 0xff), UInt8(cy >> 8)])
+    }
 
     // MARK: HID descriptors
 
@@ -260,4 +281,22 @@ enum CarPlayInfo {
         0x09,0xb6,0x09,0xb7,0x09,0xb8,0x09,0xb9,0x09,0xba,0x09,0xbb,
         0x05,0x07,0x09,0x2a,
         0x75,0x08,0x95,0x01,0x81,0x00,0xc0])
+
+    /// 绝对坐标单点触摸屏：Digitizer / Touch Screen，1 位触摸 + 7 位填充，
+    /// 两个 16 位绝对轴，Logical Max 取显示像素 - 1（1024×600 → 1023 / 599）。
+    static func touchDescriptor(width: Int, height: Int) -> Data {
+        let maxX = UInt16(max(1, min(0xffff, width - 1)))
+        let maxY = UInt16(max(1, min(0xffff, height - 1)))
+        return Data([
+            0x05,0x0d, 0x09,0x04, 0xa1,0x01,
+            0x05,0x0d, 0x09,0x22, 0xa1,0x02,
+            0x05,0x0d, 0x09,0x33, 0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x01, 0x81,0x02,
+            0x75,0x07, 0x95,0x01, 0x81,0x01,
+            0x05,0x01, 0x09,0x30, 0x15,0x00, 0x26, UInt8(maxX & 0xff), UInt8(maxX >> 8),
+            0x75,0x10, 0x95,0x01, 0x81,0x02,
+            0x09,0x31, 0x15,0x00, 0x26, UInt8(maxY & 0xff), UInt8(maxY >> 8),
+            0x75,0x10, 0x95,0x01, 0x81,0x02,
+            0xc0,0xc0
+        ])
+    }
 }

@@ -10,6 +10,8 @@ final class NativeReceiver {
     private var listenerPhase = "未创建"
     /// 2.1.28：CarPlay 会话重建时要能就地拉起已经挂掉的 RTSP 监听，所以留一份最近一次的启动参数。
     private var lastConfiguration: ReceiverConfiguration?
+    /// 2.1.38：手机预览当前是否可见，重连后要恢复。
+    private var previewWanted = false
     private var lastIdentity: AccessoryIdentity?
     private var connections: [UUID: NWConnection] = [:]
     private var sessions: [UUID: SessionState] = [:]
@@ -183,6 +185,8 @@ final class NativeReceiver {
             requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "极核解码恢复") },
             requestAltKeyframe: { [weak self] in self?.requestAltKeyFrame(reason: "极核副屏解码恢复") },
             onControl: { [weak self] in self?.press($0) })
+        // 重连后恢复手机预览的解码策略。
+        zeeho.setPreviewActive(previewWanted)
         log("无本机渲染模式：请求 \(configuration.width)×\(configuration.height) @ \(configuration.maxFPS) FPS \(configuration.videoCodec.displayName)（极核 \(configuration.zeehoFPS) FPS）；音频走 iPhone/蓝牙")
     }
 
@@ -435,6 +439,37 @@ final class NativeReceiver {
             host.deactivate()
         } else {
             host.activate()
+        }
+    }
+
+    // MARK: - 2.1.38 手机端画面 + 触控
+
+    /// 手机预览取帧：应用市场占前台时给市场帧，否则给 CarPlay 主屏最新一帧。
+    func previewFrame() -> CVPixelBuffer? {
+        let host = AppScreenHost.shared
+        if host.isActive, let frame = host.currentFrame() { return frame }
+        return zeeho.latestMainFrame()
+    }
+
+    /// 预览可见性：融合地图 / 全屏仪表模式下也要保主屏解码，否则手机上是黑屏。
+    func setPreviewActive(_ active: Bool) {
+        previewWanted = active
+        zeeho.setPreviewActive(active)
+    }
+
+    /// 触摸回传：x/y 是显示像素坐标（1024×600 空间），down=false 表示抬手。
+    func sendTouch(x: Int, y: Int, down: Bool) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let width = self.lastConfiguration?.width ?? ZeehoOutput.width
+            let height = self.lastConfiguration?.height ?? ZeehoOutput.height
+            guard let media = self.activeMedia else {
+                if down { self.log("触摸未发送：CarPlay 会话尚未建立") }
+                return
+            }
+            if !media.sendTouch(x: x, y: y, down: down, width: width, height: height), down {
+                self.log("触摸未发送：CarPlay 事件通道尚未连接")
+            }
         }
     }
 

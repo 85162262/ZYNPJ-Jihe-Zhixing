@@ -157,6 +157,17 @@ final class ZeehoOutput {
         session?.altSlotStats() ?? .empty
     }
 
+    /// 2.1.38：手机端预览取帧。主屏 110 解码出来的最新一帧，取不到就返回 nil。
+    func latestMainFrame() -> CVPixelBuffer? {
+        session?.latestMainFrame()
+    }
+
+    /// 2.1.38：手机端预览是否可见。可见时即使当前是融合地图/全屏仪表模式，
+    /// 也让主屏保持解码，否则预览没有画面。
+    func setPreviewActive(_ active: Bool) {
+        session?.setPreviewActive(active)
+    }
+
     func stop() {
         guard let previous = session else { return }
         session = nil
@@ -491,6 +502,8 @@ final class ZeehoOutput {
         private var status = ""
         private var reportedPhase: ZeehoStreamPhase = .idle
         private var ultraMode: ReceiverConfiguration.UltraDisplayMode
+        /// 2.1.38 手机端预览可见时置 true，强制主屏保持解码。
+        private var previewActive = false
         private var telemetryProvider: TelemetryProvider?
         private var fusionOverlayProvider: FusionOverlayProvider?
         /// 应用市场前台时提供整屏画面，优先级高于所有仪表模式。
@@ -541,17 +554,31 @@ final class ZeehoOutput {
         }
 
         private func applyDecodingPolicy(for mode: ReceiverConfiguration.UltraDisplayMode) {
+            // 2.1.38：手机预览可见时主屏必须解码，否则融合地图/全屏仪表模式下预览是黑的。
+            let preview = lock.withLock { previewActive }
             switch mode {
             case .overlayBar, .off:
                 mainSlot.setPaused(false)
                 altSlot.setPaused(true)
             case .fusionMap:
-                mainSlot.setPaused(true)
+                mainSlot.setPaused(!preview)
                 altSlot.setPaused(false)
             case .fullCluster:
-                mainSlot.setPaused(true)
+                mainSlot.setPaused(!preview)
                 altSlot.setPaused(true)
             }
+        }
+
+        func latestMainFrame() -> CVPixelBuffer? { mainSlot.currentLatest() }
+
+        func setPreviewActive(_ active: Bool) {
+            let changed = lock.withLock { () -> Bool in
+                let old = previewActive
+                previewActive = active
+                return old != active
+            }
+            guard changed else { return }
+            applyDecodingPolicy(for: lock.withLock { ultraMode })
         }
 
         func setTelemetryProvider(_ provider: TelemetryProvider?) {

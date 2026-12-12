@@ -53,6 +53,10 @@ struct ReceiverConfiguration {
     /// 声明 altScreen 后 iPhone 会把画面改走副屏 111，主屏 110 不再建流，
     /// 极核仪表等不到帧会在约 11 秒后关掉媒体控制会话。默认关闭，只走 110。
     var altScreenEnabled = false
+    /// 2.1.38：把 CarPlay 主屏 declare 成触摸屏（features 0x1A / primaryInputDevice 1），
+    /// 手机预览画面上的点按会通过 hidSendReport 回传给 iPhone。
+    /// 关掉就回到老行为：纯旋钮（3 / 0x02），焦点环常显。
+    var previewTouchEnabled = true
     /// Physical width declared to the iPhone; larger values fit more (smaller) icons per page.
     var widthPhysicalMM = CarPlayInfo.defaultWidthPhysicalMM
     /// Square PNG (≤ 192 px) for the car button on the CarPlay home screen; nil hides it.
